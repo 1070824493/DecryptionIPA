@@ -1,0 +1,112 @@
+import Foundation
+import Testing
+@testable import IPADeskCore
+
+struct IPADeskCoreTests {
+    @Test func searchResponseMapsAppleFieldNames() throws {
+        let data = Data("""
+        {"resultCount":1,"results":[{"trackId":6759510126,"trackName":"Cortisol+ Stress Monitor & HRV","artistName":"Elevated Systems LLC","bundleId":"com.elevatedsystems.cortisolplus","version":"5.9","price":0,"formattedPrice":"Free","artworkUrl512":"https://example.com/icon.png","trackViewUrl":"https://apps.apple.com/us/app/example/id6759510126","description":"Stress and HRV","minimumOsVersion":"17.0"}]}
+        """.utf8)
+
+        let response = try JSONDecoder().decode(AppleSearchResponse.self, from: data)
+
+        #expect(response.results.count == 1)
+        #expect(response.results[0].id == 6759510126)
+        #expect(response.results[0].developer == "Elevated Systems LLC")
+        #expect(response.results[0].artworkURL?.absoluteString == "https://example.com/icon.png")
+    }
+
+    @Test func jobPipelineAllowsOnlyForwardTransitionsAndTerminalStates() {
+        var job = CrackJobState()
+
+        let started = job.advance(to: .downloading)
+        let modelPrepared = job.advance(to: .preparingModel)
+        let verified = job.advance(to: .verifying)
+        let decrypting = job.advance(to: .decrypting)
+        let completed = job.advance(to: .completed)
+        let regressed = job.advance(to: .downloading)
+
+        #expect(started)
+        #expect(modelPrepared)
+        #expect(verified)
+        #expect(decrypting)
+        #expect(completed)
+        #expect(!regressed)
+    }
+
+    @Test func outputNameAddsSuffixInsteadOfReplacingExistingIPA() {
+        let name = OutputName.availableName(
+            appName: "Cortisol+ Stress Monitor & HRV",
+            version: "5.9",
+            existingNames: ["Cortisol Stress Monitor HRV 5.9 Decrypted.ipa"]
+        )
+
+        #expect(name == "Cortisol Stress Monitor HRV 5.9 Decrypted (2).ipa")
+    }
+
+    @Test func publishingIPAUsesNextNameAndPreservesExistingFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let existing = folder.appendingPathComponent("Example 1.0 Decrypted.ipa")
+        let staged = folder.appendingPathComponent("staged.ipa")
+        try Data("existing".utf8).write(to: existing)
+        try Data("new".utf8).write(to: staged)
+
+        let published = try OutputName.publish(
+            stagedIPA: staged,
+            to: folder,
+            appName: "Example",
+            version: "1.0"
+        )
+
+        #expect(published.lastPathComponent == "Example 1.0 Decrypted (2).ipa")
+        #expect(try Data(contentsOf: existing) == Data("existing".utf8))
+        #expect(try Data(contentsOf: published) == Data("new".utf8))
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+    }
+
+    @Test func decryptionReportReadsAccountDataRemovalCounts() throws {
+        let data = Data("""
+        {"schema":"unfairplay-decryption-v2","account_data":{"removed_license_files":2,"removed_metadata_fields":3,"stripped":true}}
+        """.utf8)
+
+        let report = try JSONDecoder().decode(DecryptionReportSummary.self, from: data)
+
+        #expect(report.removedLicenseFiles == 2)
+        #expect(report.removedMetadataFields == 3)
+        #expect(report.accountDataStripped)
+    }
+
+    @Test func unfairPlayFailureIdentifiesSelectorMismatch() {
+        #expect(UnfairPlayError.isSelectorMismatch("model selector does not match IPA selector"))
+        #expect(!UnfairPlayError.isSelectorMismatch("permission denied while reading report"))
+    }
+
+    @Test func machOInspectorReadsEncryptionIdentifier() throws {
+        var bytes: [UInt8] = []
+        func append(_ value: UInt32) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { bytes.append(contentsOf: $0) }
+        }
+
+        append(0xfeedfacf)
+        append(0x0100000c)
+        append(0)
+        append(2)
+        append(1)
+        append(24)
+        append(0)
+        append(0)
+        append(0x2c)
+        append(24)
+        append(0x1000)
+        append(0x2000)
+        append(0)
+        append(0)
+
+        let identifiers = try MachOEncryptionInspector.encryptionIdentifiers(in: Data(bytes))
+        #expect(identifiers == [0])
+    }
+}

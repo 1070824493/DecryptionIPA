@@ -1,0 +1,667 @@
+import AppKit
+import Combine
+import Foundation
+import IPADeskCore
+
+enum AccountState: Equatable {
+    case checking
+    case signedOut
+    case signedIn(String)
+}
+
+enum LoginPrompt: Equatable {
+    case credentials
+    case waitingForPassword
+    case twoFactor
+    case authenticating
+}
+
+enum WorkspaceRoute: Equatable {
+    case detail
+    case setup
+    case job
+}
+
+enum ModelAvailability: Equatable {
+    case checking
+    case missing
+    case available(Int)
+    case invalid
+}
+
+@MainActor
+final class IPADeskModel: ObservableObject {
+    private let searchService = AppleSearchService()
+    private let ipatool = IPAToolService()
+    private let unfairPlay = UnfairPlayService()
+    private let enrollmentHelper = EnrollmentHelperClient()
+    private let fileManager = FileManager.default
+
+    @Published private(set) var accountState: AccountState = .checking
+    @Published private(set) var isBootstrapped = false
+    @Published private(set) var searchResults: [AppListing] = []
+    @Published private(set) var selectedApp: AppListing?
+    @Published private(set) var isSearching = false
+    @Published private(set) var isLoadingDetails = false
+    @Published private(set) var searchError: String?
+    @Published private(set) var loginError: String?
+    @Published private(set) var environmentError: String?
+    @Published private(set) var setupMessage = ""
+    @Published private(set) var isExportingEnrollment = false
+    @Published private(set) var modelAvailability: ModelAvailability = .checking
+    @Published private(set) var helperState: EnrollmentHelperState = .unavailable
+    @Published private(set) var enrollmentSnapshotExists = false
+    @Published private(set) var route: WorkspaceRoute = .detail
+    @Published private(set) var jobState = CrackJobState()
+    @Published private(set) var jobFraction: Double?
+    @Published private(set) var jobDetail = ""
+    @Published private(set) var jobError: String?
+    @Published private(set) var outputURL: URL?
+    @Published private(set) var plaintextVerified: Bool?
+    @Published private(set) var archiveIntegrityVerified: Bool?
+    @Published private(set) var mainExecutableDecrypted: Bool?
+    @Published private(set) var removedLicenseFiles = 0
+    @Published private(set) var removedMetadataFields = 0
+    @Published private(set) var accountDataStripped = false
+    @Published private(set) var isCancelling = false
+
+    @Published var searchQuery = ""
+    @Published var countryCode = "us"
+    @Published var loginPrompt: LoginPrompt = .credentials
+    @Published var loginTwoFactorCode = ""
+    @Published var isLoggingIn = false
+
+    private var loginSession: InteractiveCommandSession?
+    private var pendingPassword = ""
+    private var loginOutputBuffer = ""
+    private var paths: AppPaths?
+    private var activeCommand: CommandRunner?
+    private var currentJobDirectory: URL?
+    private var waitingForStoreReturn = false
+
+    var isAuthenticated: Bool {
+        if case .signedIn = accountState { return true }
+        return false
+    }
+
+    var accountEmail: String? {
+        if case .signedIn(let email) = accountState { return email }
+        return nil
+    }
+
+    var selectedStoreURL: URL? { selectedApp?.storeURL }
+    var isRunningJob: Bool { !jobState.stage.isTerminal && jobState.stage != .idle }
+    var canContinueSetup: Bool { enrollmentSnapshotExists || hasUsableModel }
+    var hasStoredModel: Bool { hasUsableModel }
+    var helperDescription: String {
+        switch helperState {
+        case .enabled: "已批准；只用于读取本机 enrollment"
+        case .requiresApproval: "等待在系统设置中批准"
+        case .notRegistered: "尚未注册"
+        case .unavailable: "当前构建未包含可批准的签名 helper"
+        }
+    }
+    var helperStatusPresentation: SetupRowState {
+        switch helperState {
+        case .enabled: SetupRowState(kind: .ready)
+        case .requiresApproval, .notRegistered: SetupRowState(kind: .attention)
+        case .unavailable: SetupRowState(kind: .unavailable)
+        }
+    }
+    var modelDescription: String {
+        switch modelAvailability {
+        case .checking: "正在检查…"
+        case .missing: "尚未生成模型"
+        case .available(let count): "\(count) 个本地模型；会对目标 IPA 单独验证"
+        case .invalid: "模型不可用或检查失败"
+        }
+    }
+    var modelStatusPresentation: SetupRowState {
+        switch modelAvailability {
+        case .checking: SetupRowState(kind: .pending)
+        case .missing: SetupRowState(kind: .attention)
+        case .available: SetupRowState(kind: .ready)
+        case .invalid: SetupRowState(kind: .unavailable)
+        }
+    }
+
+    private var hasUsableModel: Bool {
+        if case .available = modelAvailability { return true }
+        return false
+    }
+
+    private var enrollmentSnapshotURL: URL? {
+        paths?.root.appendingPathComponent("enrollment.snapshot")
+    }
+
+    func bootstrap() async {
+        guard !isBootstrapped else { return }
+        defer { isBootstrapped = true }
+
+        do {
+            paths = try AppPaths()
+            helperState = enrollmentHelper.state
+            if let account = await ipatool.accountInfo() {
+                accountState = .signedIn(account.email)
+                await refreshEnvironment()
+            } else {
+                accountState = .signedOut
+            }
+        } catch {
+            accountState = .signedOut
+            loginError = "无法初始化本地工作目录：\(error.localizedDescription)"
+        }
+    }
+
+    func beginLogin(email: String, password: String) {
+        guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty else {
+            loginError = "请输入 Apple Account 和密码。"
+            return
+        }
+        guard !isLoggingIn else { return }
+
+        do {
+            let session = try ipatool.beginLogin(email: email.trimmingCharacters(in: .whitespacesAndNewlines))
+            loginSession = session
+            pendingPassword = password
+            loginOutputBuffer = ""
+            loginError = nil
+            loginPrompt = .waitingForPassword
+            isLoggingIn = true
+            session.onOutput = { [weak self] output in self?.receiveLoginOutput(output) }
+            session.onTermination = { [weak self] status in self?.finishLogin(status: status) }
+            try session.start()
+        } catch {
+            isLoggingIn = false
+            pendingPassword = ""
+            loginError = "无法启动安全登录流程：\(error.localizedDescription)"
+        }
+    }
+
+    func submitTwoFactorCode() {
+        guard loginPrompt == .twoFactor, !loginTwoFactorCode.isEmpty else { return }
+        do {
+            try loginSession?.send(loginTwoFactorCode)
+            loginTwoFactorCode = ""
+            loginPrompt = .authenticating
+        } catch {
+            loginError = "无法提交验证码。请重试登录。"
+        }
+    }
+
+    func cancelLogin() {
+        loginSession?.cancel()
+        loginSession = nil
+        pendingPassword = ""
+        loginTwoFactorCode = ""
+        isLoggingIn = false
+        loginPrompt = .credentials
+    }
+
+    private func receiveLoginOutput(_ chunk: String) {
+        let normalized = chunk.replacingOccurrences(of: "\r", with: "").lowercased()
+        loginOutputBuffer = String((loginOutputBuffer + normalized).suffix(1024))
+
+        if loginOutputBuffer.contains("enter password:") || loginOutputBuffer.contains("enter password") {
+            let password = pendingPassword
+            pendingPassword = ""
+            do {
+                try loginSession?.send(password)
+                loginPrompt = .authenticating
+            } catch {
+                loginError = "无法提交密码。请重试登录。"
+                cancelLogin()
+            }
+            loginOutputBuffer = ""
+        } else if loginOutputBuffer.contains("enter 2fa code") || loginOutputBuffer.contains("enter auth code") {
+            loginPrompt = .twoFactor
+            loginOutputBuffer = ""
+        }
+    }
+
+    private func finishLogin(status: Int32) {
+        loginSession = nil
+        pendingPassword = ""
+        isLoggingIn = false
+        loginPrompt = .credentials
+
+        Task {
+            guard status == 0, let account = await ipatool.accountInfo() else {
+                accountState = .signedOut
+                loginError = "登录未完成。请确认账号、密码和双重认证验证码后重试。"
+                return
+            }
+            accountState = .signedIn(account.email)
+            loginError = nil
+            await search()
+            await refreshEnvironment()
+        }
+    }
+
+    func search() async {
+        guard isAuthenticated else {
+            accountState = .signedOut
+            return
+        }
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            searchResults = []
+            searchError = nil
+            return
+        }
+
+        isSearching = true
+        searchError = nil
+        defer { isSearching = false }
+        do {
+            searchResults = try await searchService.search(query, country: countryCode)
+            if let selectedApp, !searchResults.contains(where: { $0.id == selectedApp.id }) {
+                self.selectedApp = nil
+            }
+        } catch {
+            searchResults = []
+            searchError = "App Store 搜索失败：\(error.localizedDescription)"
+        }
+    }
+
+    func clearSearch() {
+        searchQuery = ""
+        searchResults = []
+        searchError = nil
+    }
+
+    func showSetupOrStart() {
+        if hasUsableModel || enrollmentSnapshotExists {
+            startCrack()
+        } else {
+            showSetup()
+        }
+    }
+
+    func select(_ app: AppListing) async {
+        selectedApp = app
+        route = .detail
+        isLoadingDetails = true
+        defer { isLoadingDetails = false }
+        do {
+            selectedApp = try await searchService.lookup(appID: app.id, country: countryCode) ?? app
+        } catch {
+            selectedApp = app
+        }
+    }
+
+    func showSetup() {
+        route = .setup
+        setupMessage = ""
+        Task { await refreshEnvironment() }
+    }
+
+    func refreshEnvironment() async {
+        helperState = enrollmentHelper.state
+        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
+        guard let paths else {
+            modelAvailability = .invalid
+            environmentError = "本地应用目录不可用。"
+            return
+        }
+
+        let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "bin" } ?? []
+        guard !modelFiles.isEmpty else {
+            modelAvailability = .missing
+            environmentError = nil
+            return
+        }
+
+        modelAvailability = .checking
+        do {
+            let report = try await unfairPlay.doctor(modelDirectory: paths.models)
+            if report.checks.modelValid, !report.models.isEmpty {
+                modelAvailability = .available(report.models.count)
+                environmentError = nil
+            } else {
+                modelAvailability = .invalid
+                environmentError = "本地模型存在，但检查未通过。请重新准备 enrollment。"
+            }
+        } catch {
+            modelAvailability = .invalid
+            environmentError = "无法检查本地模型：\(error.localizedDescription)"
+        }
+    }
+
+    func requestEnrollmentHelperApproval() async {
+        do {
+            try enrollmentHelper.requestRegistration()
+            helperState = enrollmentHelper.state
+            if helperState == .requiresApproval {
+                setupMessage = "请在系统设置中允许 IPA Desk enrollment helper，然后返回此处刷新。"
+                enrollmentHelper.openApprovalSettings()
+            } else if helperState == .enabled {
+                setupMessage = "enrollment helper 已获批准。"
+            } else {
+                setupMessage = "helper 尚未就绪；请将 App 放在固定位置并使用 Developer ID 签名版本。"
+            }
+        } catch {
+            helperState = enrollmentHelper.state
+            setupMessage = "无法注册 enrollment helper：\(error.localizedDescription)"
+        }
+    }
+
+    func openHelperApprovalSettings() {
+        enrollmentHelper.openApprovalSettings()
+    }
+
+    func refreshEnrollment() async {
+        await refreshEnvironment()
+        guard helperState == .enabled else {
+            setupMessage = helperState == .requiresApproval
+                ? "请先在系统设置中允许 helper。"
+                : "请先完成 enrollment helper 批准。"
+            return
+        }
+
+        isExportingEnrollment = true
+        defer { isExportingEnrollment = false }
+        do {
+            guard let paths, let snapshotURL = enrollmentSnapshotURL else { throw PathError.unavailable }
+            let data = try await enrollmentHelper.exportEnrollment()
+            try fileManager.createDirectory(at: paths.root, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+            try data.write(to: snapshotURL, options: .atomic)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: snapshotURL.path)
+            enrollmentSnapshotExists = true
+            setupMessage = "已读取本机 enrollment。继续后将下载目标 IPA、生成/验证模型并解密。"
+        } catch {
+            setupMessage = "尚未读取到有效 enrollment。请确认已在原生 App Store 登录，并已安装、打开一款可在此 Mac 运行的 iPhone/iPad App。"
+        }
+    }
+
+    func openSelectedStorePage() {
+        guard let url = selectedApp?.storeURL else { return }
+        waitingForStoreReturn = true
+        if var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.scheme = "macappstore"
+            components.host = "itunes.apple.com"
+            if let nativeURL = components.url, NSWorkspace.shared.open(nativeURL) { return }
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func openCompatibleAppStoreSearch() {
+        var components = URLComponents(string: "https://apps.apple.com/\(countryCode)/search")!
+        components.queryItems = [URLQueryItem(name: "term", value: "iPhone iPad apps")]
+        guard let webURL = components.url else { return }
+        waitingForStoreReturn = true
+        components.scheme = "macappstore"
+        components.host = "itunes.apple.com"
+        if let nativeURL = components.url, NSWorkspace.shared.open(nativeURL) {
+            return
+        }
+        NSWorkspace.shared.open(webURL)
+    }
+
+    func openNativeAppStore() {
+        let appURL = URL(fileURLWithPath: "/Applications/App Store.app")
+        if fileManager.fileExists(atPath: appURL.path) { NSWorkspace.shared.open(appURL) }
+    }
+
+    func appDidBecomeActive() {
+        guard isAuthenticated else { return }
+        Task {
+            await refreshEnvironment()
+            if route == .setup && waitingForStoreReturn {
+                waitingForStoreReturn = false
+                setupMessage = "已返回 IPA Desk。确认刚才已安装并打开兼容 App，然后刷新 enrollment 状态。"
+            }
+        }
+    }
+
+    func continueSetup() {
+        guard canContinueSetup else { return }
+        startCrack()
+    }
+
+    func startCrack() {
+        guard let selectedApp else { return }
+        guard !isRunningJob else { return }
+        if !hasUsableModel && !enrollmentSnapshotExists {
+            showSetup()
+            return
+        }
+
+        route = .job
+        jobState = CrackJobState()
+        jobFraction = nil
+        jobDetail = "正在准备任务…"
+        jobError = nil
+        outputURL = nil
+        plaintextVerified = nil
+        archiveIntegrityVerified = nil
+        mainExecutableDecrypted = nil
+        removedLicenseFiles = 0
+        removedMetadataFields = 0
+        accountDataStripped = false
+        isCancelling = false
+
+        Task { await runCrack(for: selectedApp) }
+    }
+
+    func cancelJob() {
+        guard isRunningJob else { return }
+        isCancelling = true
+        activeCommand?.cancel()
+    }
+
+    func backToDetail() {
+        route = .detail
+    }
+
+    private func runCrack(for app: AppListing) async {
+        guard let paths else { finishJob(error: "本地目录不可用。", cancelled: false); return }
+        let jobDirectory = paths.jobs.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        currentJobDirectory = jobDirectory
+
+        do {
+            try fileManager.createDirectory(at: jobDirectory, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+            let ipaURL = jobDirectory.appendingPathComponent("source.ipa")
+            try advanceJob(to: .downloading, detail: "正在从 App Store 下载 \(app.name)…")
+            let download = CommandRunner()
+            activeCommand = download
+            let downloadResult = try await ipatool.download(appID: app.id, output: ipaURL) { [weak self] output in
+                self?.consumeProgress(output)
+            }
+            activeCommand = nil
+            guard downloadResult.succeeded, fileManager.fileExists(atPath: ipaURL.path) else {
+                throw PipelineError.downloadFailed
+            }
+
+            try advanceJob(to: .preparingModel, detail: "正在检查并准备 enrollment 模型…")
+            let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
+                .filter { $0.pathExtension == "bin" } ?? []
+
+            var storedModelUsable = false
+            if !modelFiles.isEmpty {
+                if let report = try? await unfairPlay.verify(ipa: ipaURL, modelDirectory: paths.models), report.success {
+                    storedModelUsable = true
+                    plaintextVerified = report.plaintextVerified
+                }
+            }
+
+            if !storedModelUsable {
+                guard enrollmentSnapshotExists, let snapshotURL = enrollmentSnapshotURL else {
+                    try? advanceJob(to: .failed)
+                    try? fileManager.removeItem(at: jobDirectory)
+                    currentJobDirectory = nil
+                    route = .setup
+                    setupMessage = "当前模型无法处理此 IPA。完成 enrollment 引导后继续。"
+                    return
+                }
+                guard accountStateIsSignedIn else { throw PipelineError.accountExpired }
+                let setupResult = try await unfairPlay.setup(
+                    enrollment: snapshotURL,
+                    ipa: ipaURL,
+                    modelDirectory: paths.models
+                ) { [weak self] output in
+                    self?.consumeProgress(output)
+                }
+                guard setupResult.succeeded else {
+                    if UnfairPlayError.isSelectorMismatch(setupResult.output) {
+                        throw PipelineError.selectorMismatch
+                    }
+                    throw PipelineError.modelSetupFailed
+                }
+            }
+
+            try advanceJob(to: .verifying, detail: "正在验证模型与目标 IPA…")
+            let verification = try await unfairPlay.verify(ipa: ipaURL, modelDirectory: paths.models)
+            guard verification.success else { throw PipelineError.verificationFailed }
+            plaintextVerified = verification.plaintextVerified
+
+            try advanceJob(to: .decrypting, detail: "正在解密\(verification.encryptedImages) 个加密镜像…")
+            let stagedOutput = jobDirectory.appendingPathComponent("decrypted.ipa")
+            let report = paths.reports.appendingPathComponent("\(UUID().uuidString).json")
+            let decryptResult = try await unfairPlay.decrypt(
+                ipa: ipaURL,
+                output: stagedOutput,
+                report: report,
+                modelDirectory: paths.models
+            ) { [weak self] output in
+                self?.consumeProgress(output)
+            }
+            guard decryptResult.succeeded, fileManager.fileExists(atPath: stagedOutput.path) else {
+                throw PipelineError.decryptionFailed
+            }
+
+            jobDetail = "正在校验 IPA 与主程序…"
+            let inspection = try await IPAArchiveInspector().inspect(stagedOutput)
+            guard inspection.mainExecutableDecrypted else { throw PipelineError.outputStillEncrypted }
+            archiveIntegrityVerified = true
+            mainExecutableDecrypted = true
+
+            guard let reportData = try? Data(contentsOf: report),
+                  let reportSummary = try? JSONDecoder().decode(DecryptionReportSummary.self, from: reportData) else {
+                throw PipelineError.invalidDecryptionReport
+            }
+            removedLicenseFiles = reportSummary.removedLicenseFiles
+            removedMetadataFields = reportSummary.removedMetadataFields
+            accountDataStripped = reportSummary.accountDataStripped
+            let output = try OutputName.publish(
+                stagedIPA: stagedOutput,
+                to: paths.downloads,
+                appName: app.name,
+                version: app.version ?? ""
+            )
+            outputURL = output
+            try advanceJob(to: .completed, detail: "解密完成。")
+            jobFraction = 1
+            try? fileManager.removeItem(at: jobDirectory)
+            currentJobDirectory = nil
+            await refreshEnvironment()
+        } catch is CancellationError {
+            finishJob(error: nil, cancelled: true)
+        } catch {
+            if isCancelling {
+                finishJob(error: nil, cancelled: true)
+            } else if case PipelineError.accountExpired = error {
+                accountState = .signedOut
+                finishJob(error: "App Store 登录已失效，请重新登录后重试。", cancelled: false)
+            } else {
+                finishJob(error: error.localizedDescription, cancelled: false)
+            }
+        }
+    }
+
+    private var accountStateIsSignedIn: Bool {
+        if case .signedIn = accountState { return true }
+        return false
+    }
+
+    private func advanceJob(to stage: CrackJobStage, detail: String? = nil) throws {
+        guard jobState.advance(to: stage) else { throw PipelineError.invalidStageTransition }
+        jobDetail = detail ?? stage.defaultDetail
+        jobFraction = stage == .completed ? 1 : nil
+    }
+
+    private func consumeProgress(_ output: String) {
+        let lines = output.split(whereSeparator: \.isNewline)
+        guard let line = lines.last else { return }
+        let text = String(line)
+        if let completed = integerValue(after: "completed=", in: text),
+           let total = integerValue(after: "total=", in: text), total > 0 {
+            jobFraction = min(Double(completed) / Double(total), 0.99)
+            jobDetail = "已处理 \(completed.formatted()) / \(total.formatted())"
+        }
+    }
+
+    private func integerValue(after token: String, in text: String) -> Int? {
+        guard let range = text.range(of: token) else { return nil }
+        let suffix = text[range.upperBound...]
+        let digits = suffix.prefix(while: \.isNumber)
+        return Int(digits)
+    }
+
+    private func finishJob(error: String?, cancelled: Bool) {
+        activeCommand = nil
+        isCancelling = false
+        jobError = error
+        if cancelled {
+            try? advanceJob(to: .cancelled, detail: "任务已取消。")
+        } else if error != nil {
+            try? advanceJob(to: .failed, detail: "任务未完成。")
+        }
+        if let currentJobDirectory { try? fileManager.removeItem(at: currentJobDirectory) }
+        currentJobDirectory = nil
+    }
+
+    private enum PathError: Error { case unavailable }
+    private enum PipelineError: LocalizedError {
+        case downloadFailed
+        case modelSetupFailed
+        case verificationFailed
+        case decryptionFailed
+        case outputStillEncrypted
+        case invalidDecryptionReport
+        case selectorMismatch
+        case accountExpired
+        case invalidStageTransition
+
+        var errorDescription: String? {
+            switch self {
+            case .downloadFailed:
+                "App Store 下载失败。确认此账号可以获取该 App 后重试。"
+            case .modelSetupFailed:
+                "模型生成失败。请确认原生 App Store 使用同一账号，并已安装并打开一款兼容 App。"
+            case .verificationFailed:
+                "此 IPA 与当前 enrollment 模型不匹配，或无法完整验证。"
+            case .decryptionFailed:
+                "解密没有生成有效 IPA。"
+            case .outputStillEncrypted:
+                "输出 IPA 的主程序仍显示加密，已阻止交付。"
+            case .invalidDecryptionReport:
+                "解密报告缺失或格式无效，已阻止发布 IPA。"
+            case .selectorMismatch:
+                "Enrollment selector 与目标 IPA 不匹配。请使用同一 Apple Account 在 Mac App Store 安装并打开一款兼容 App，再刷新 enrollment。"
+            case .accountExpired:
+                "App Store 登录已失效。"
+            case .invalidStageTransition:
+                "任务状态异常，请重新开始。"
+            }
+        }
+    }
+}
+
+private extension CrackJobStage {
+    var defaultDetail: String {
+        switch self {
+        case .idle: "等待开始"
+        case .downloading: "正在下载 IPA…"
+        case .preparingModel: "正在准备模型…"
+        case .verifying: "正在验证 IPA…"
+        case .decrypting: "正在解密…"
+        case .completed: "解密完成。"
+        case .failed: "任务未完成。"
+        case .cancelled: "任务已取消。"
+        }
+    }
+}

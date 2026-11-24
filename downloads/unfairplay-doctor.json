@@ -1,0 +1,53 @@
+{
+  "schema": "unfairplay-doctor-v1",
+  "created_at": "2026-11-24T07:18:33Z",
+  "ready": false,
+  "decrypt_ready": false,
+  "host": {
+    "product_version": "27.0",
+    "build_version": "26A428",
+    "fairplayd_sha256": "1e58d37e9602dd0ca5e24b14762063b6c310248b4d3a94272771d815e4ea1784",
+    "enrollment_support": {
+      "profile": "typed-current-enrollment",
+      "build": "26A428",
+      "status": "portable-validation-required",
+      "validation_basis": "structural-enrollment-plus-personalized-sinf-and-complete-ipa-validation",
+      "recovery": true,
+      "end_to_end_decryption": false
+    },
+    "state_accessible": false,
+    "state_files": 0,
+    "hardware_iomac_present": true
+  },
+  "capture_verified": false,
+  "models": [
+    {
+      "path": "/Volumes/SSD500/MacBackup/项目/dump-ios/.tools/data/unfairplay-model/dc0f964a-00000002-87f98128e38a4ce294deb1ed9251a280b36740e145d69b19a1e7ab1268c79de4.bin",
+      "sha256": "87f98128e38a4ce294deb1ed9251a280b36740e145d69b19a1e7ab1268c79de4",
+      "bytes": 4184,
+      "version": 2,
+      "model_identity_sha256": "a3aa881749848636d88a8b0ec02adb35b77101d0a001dea6a0671696d8595402",
+      "selector": {
+        "user": 3692009034,
+        "key": 2
+      },
+      "selector_id": "dc0f964a:00000002"
+    }
+  ],
+  "checks": {
+    "hardware_iomac": true,
+    "model_valid": true,
+    "native_state_accessible": false,
+    "portable_semantic_recovery_available": true,
+    "portable_semantic_validation_candidate": true,
+    "supported_enrollment_contract": false,
+    "verified_enrollment_contract": false
+  },
+  "warnings": [
+    "this fairplayd hash is not independently verified; collect a matching IPA and require complete recovery validation"
+  ],
+  "next_actions": [
+    "rerun collection with permission to read /private/var/db/fpsd",
+    "collect native enrollment with unfairplay collect"
+  ]
+}
