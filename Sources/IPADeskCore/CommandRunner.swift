@@ -22,6 +22,7 @@ public final class CommandRunner {
         environment: [String: String] = [:],
         onOutput: (@MainActor (String) -> Void)? = nil
     ) async throws -> CommandResult {
+        try Task.checkCancellation()
         let process = Process()
         let pipe = Pipe()
         process.executableURL = executable
@@ -35,7 +36,7 @@ public final class CommandRunner {
         self.output = ""
         self.onOutput = onOutput
 
-        return try await withTaskCancellationHandler {
+        let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -57,8 +58,13 @@ public final class CommandRunner {
                 }
             }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.cancel() }
+            Task { @MainActor [weak self] in
+                guard self?.process === process else { return }
+                self?.cancel()
+            }
         }
+        try Task.checkCancellation()
+        return result
     }
 
     public func cancel() {

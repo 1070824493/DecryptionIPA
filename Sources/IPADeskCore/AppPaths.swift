@@ -4,7 +4,6 @@ public struct AppPaths: Sendable {
     public let root: URL
     public let models: URL
     public let jobs: URL
-    public let reports: URL
     public let downloads: URL
 
     public init(fileManager: FileManager = .default) throws {
@@ -17,12 +16,11 @@ public struct AppPaths: Sendable {
 
         root = support
         models = support.appendingPathComponent("Models", isDirectory: true)
-        jobs = support.appendingPathComponent("Jobs", isDirectory: true)
-        reports = support.appendingPathComponent("Reports", isDirectory: true)
+        jobs = fileManager.temporaryDirectory.appendingPathComponent("com.ipadesk.app-jobs", isDirectory: true)
         downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
 
-        for directory in [root, models, jobs, reports] {
+        for directory in [root, models, jobs] {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         }

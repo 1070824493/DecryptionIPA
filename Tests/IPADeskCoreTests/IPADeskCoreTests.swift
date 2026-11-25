@@ -16,6 +16,58 @@ struct IPADeskCoreTests {
         #expect(response.results[0].artworkURL?.absoluteString == "https://example.com/icon.png")
     }
 
+    @Test func onlyKnownFreeAppsAutomaticallyAcquireAStoreLicense() {
+        #expect(AppStoreDownloadPolicy.shouldAutomaticallyAcquireLicense(price: 0))
+        #expect(!AppStoreDownloadPolicy.shouldAutomaticallyAcquireLicense(price: 1.99))
+        #expect(!AppStoreDownloadPolicy.shouldAutomaticallyAcquireLicense(price: nil))
+    }
+
+    @Test func downloadArgumentsAddPurchaseFlagOnlyWhenRequested() {
+        let output = URL(fileURLWithPath: "/tmp/example.ipa")
+
+        let freeAppArguments = IPAToolService.downloadArguments(
+            appID: 42,
+            output: output,
+            acquireLicenseIfNeeded: true
+        )
+        let paidAppArguments = IPAToolService.downloadArguments(
+            appID: 42,
+            output: output,
+            acquireLicenseIfNeeded: false
+        )
+
+        #expect(freeAppArguments.contains("--purchase"))
+        #expect(!paidAppArguments.contains("--purchase"))
+        #expect(freeAppArguments.contains("42"))
+        #expect(freeAppArguments.contains(output.path))
+    }
+
+    @Test func purchaseListDecodesOwnedAppIDsAndPagination() throws {
+        let data = Data("""
+        {"count":1,"totalCount":21,"page":2,"apps":[{"id":42,"bundleID":"com.example.app"}]}
+        """.utf8)
+
+        let page = try IPAToolService.decodePurchasePage(data)
+
+        #expect(page.appIDs == [42])
+        #expect(page.count == 1)
+        #expect(page.totalCount == 21)
+        #expect(page.page == 2)
+    }
+
+    @Test func purchaseListRequestsIOSAppsInBatches() {
+        let arguments = IPAToolService.purchaseListArguments(page: 3)
+
+        #expect(arguments.contains("list-purchases"))
+        #expect(arguments.contains("--platform"))
+        #expect(arguments.contains("iphone"))
+        #expect(arguments.contains("--max-results"))
+        #expect(arguments.contains("100"))
+        #expect(arguments.contains("3"))
+        #expect(arguments.contains("--format"))
+        #expect(arguments.contains("json"))
+    }
+
     @Test func jobPipelineAllowsOnlyForwardTransitionsAndTerminalStates() {
         var job = CrackJobState()
 

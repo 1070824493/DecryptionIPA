@@ -52,6 +52,10 @@ struct SetupGuideView: View {
                     )
                 }
 
+                if let issue = model.storeDownloadIssue {
+                    InlineNotice(text: issue, style: .warning)
+                }
+
                 if !model.canContinueSetup && (model.helperState == .notRegistered || model.helperState == .requiresApproval) {
                     HStack(spacing: 10) {
                         Button {
@@ -90,7 +94,10 @@ struct SetupGuideView: View {
 
                         if model.selectedStoreURL != nil {
                             Button { model.openSelectedStorePage() } label: {
-                                Label("查看所选 App", systemImage: "arrow.up.right.square")
+                                Label(
+                                    model.storeDownloadIssue == nil ? "查看所选 App" : "在 App Store 中获取该 App",
+                                    systemImage: "arrow.up.right.square"
+                                )
                             }
                             .buttonStyle(.bordered)
                         }

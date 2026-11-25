@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import IPADeskCore
+import OSLog
 
 enum AccountState: Equatable {
     case checking
@@ -49,6 +50,7 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var isLoggingOut = false
     @Published private(set) var environmentError: String?
     @Published private(set) var setupMessage = ""
+    @Published private(set) var storeDownloadIssue: String?
     @Published private(set) var isExportingEnrollment = false
     @Published private(set) var modelAvailability: ModelAvailability = .checking
     @Published private(set) var helperState: EnrollmentHelperState = .unavailable
@@ -65,7 +67,6 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var removedLicenseFiles = 0
     @Published private(set) var removedMetadataFields = 0
     @Published private(set) var accountDataStripped = false
-    @Published private(set) var isCancelling = false
 
     @Published var searchQuery = ""
     @Published var countryCode = "us"
@@ -77,8 +78,7 @@ final class IPADeskModel: ObservableObject {
     private var pendingPassword = ""
     private var loginOutputBuffer = ""
     private var paths: AppPaths?
-    private var activeCommand: CommandRunner?
-    private var currentJobDirectory: URL?
+    private var jobTask: Task<Void, Never>?
     private var waitingForStoreReturn = false
 
     var isAuthenticated: Bool {
@@ -92,7 +92,7 @@ final class IPADeskModel: ObservableObject {
     }
 
     var selectedStoreURL: URL? { selectedApp?.storeURL }
-    var isRunningJob: Bool { !jobState.stage.isTerminal && jobState.stage != .idle }
+    var isRunningJob: Bool { jobTask != nil && !jobState.stage.isTerminal }
     var canContinueSetup: Bool { enrollmentSnapshotExists || hasUsableModel }
     var hasStoredModel: Bool { hasUsableModel }
     var hasEnrollmentSnapshot: Bool { enrollmentSnapshotExists }
@@ -308,6 +308,7 @@ final class IPADeskModel: ObservableObject {
 
     func select(_ app: AppListing) async {
         selectedApp = app
+        storeDownloadIssue = nil
         route = .detail
         isLoadingDetails = true
         defer { isLoadingDetails = false }
@@ -498,7 +499,7 @@ final class IPADeskModel: ObservableObject {
 
     func startCrack() {
         guard let selectedApp else { return }
-        guard !isRunningJob else { return }
+        guard jobTask == nil else { return }
         if !hasUsableModel && !enrollmentSnapshotExists {
             showSetup()
             return
@@ -509,6 +510,7 @@ final class IPADeskModel: ObservableObject {
         jobFraction = nil
         jobDetail = "正在准备任务…"
         jobError = nil
+        storeDownloadIssue = nil
         outputURL = nil
         plaintextVerified = nil
         archiveIntegrityVerified = nil
@@ -516,39 +518,85 @@ final class IPADeskModel: ObservableObject {
         removedLicenseFiles = 0
         removedMetadataFields = 0
         accountDataStripped = false
-        isCancelling = false
-
-        Task { await runCrack(for: selectedApp) }
+        jobTask = Task {
+            await runCrack(for: selectedApp)
+            jobTask = nil
+            if jobState.stage == .completed { await refreshEnvironment() }
+        }
     }
 
     func cancelJob() {
         guard isRunningJob else { return }
-        isCancelling = true
-        activeCommand?.cancel()
+        jobTask?.cancel()
     }
 
     func backToDetail() {
+        if route == .job { cancelJob() }
         route = .detail
     }
 
     private func runCrack(for app: AppListing) async {
-        guard let paths else { finishJob(error: "本地目录不可用。", cancelled: false); return }
-        let jobDirectory = paths.jobs.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        currentJobDirectory = jobDirectory
-
         do {
+            try Task.checkCancellation()
+            guard let paths else { throw PathError.unavailable }
+            let jobDirectory = paths.jobs.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fileManager.createDirectory(at: jobDirectory, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
-            let ipaURL = jobDirectory.appendingPathComponent("source.ipa")
-            try advanceJob(to: .downloading, detail: "正在从 App Store 下载 \(app.name)…")
-            let download = CommandRunner()
-            activeCommand = download
-            let downloadResult = try await ipatool.download(appID: app.id, output: ipaURL) { [weak self] output in
-                self?.consumeProgress(output)
+            // The published IPA is moved out before this workspace is removed.
+            defer {
+                do {
+                    try fileManager.removeItem(at: jobDirectory)
+                } catch {
+                    Logger(subsystem: "com.ipadesk.app", category: "JobStorage")
+                        .error("Could not remove job workspace: \(error.localizedDescription, privacy: .private)")
+                }
             }
-            activeCommand = nil
+            let ipaURL = jobDirectory.appendingPathComponent("source.ipa")
+            let isPaidApp = app.price.map { $0 > 0 } ?? false
+            try advanceJob(to: .downloading, detail: isPaidApp
+                ? "正在检查账号是否已获取付费 App…"
+                : "正在从 App Store 下载 \(app.name)…")
+            let storeCommand = CommandRunner()
+            if isPaidApp {
+                let acquired: Bool
+                do {
+                    acquired = try await ipatool.hasAcquired(appID: app.id, using: storeCommand)
+                } catch {
+                    try Task.checkCancellation()
+                    showStoreAcquisitionGuide(
+                        for: app,
+                        message: "无法确认账号是否已获取付费 App「\(app.name)」。为避免意外扣费，已跳过自动下载；请在 App Store 确认并获取后重试。"
+                    )
+                    return
+                }
+                try Task.checkCancellation()
+                guard acquired else {
+                    showStoreAcquisitionGuide(
+                        for: app,
+                        message: "账号尚未获取付费 App「\(app.name)」。为避免意外扣费，已跳过自动下载；请先在 App Store 手动获取后重试。"
+                    )
+                    return
+                }
+            }
+            let downloadResult: CommandResult
+            do {
+                downloadResult = try await ipatool.download(
+                    appID: app.id,
+                    output: ipaURL,
+                    using: storeCommand,
+                    acquireLicenseIfNeeded: AppStoreDownloadPolicy.shouldAutomaticallyAcquireLicense(price: app.price)
+                ) { [weak self] output in
+                    self?.consumeProgress(output)
+                }
+            } catch {
+                try Task.checkCancellation()
+                showStoreAcquisitionGuide(for: app)
+                return
+            }
+            try Task.checkCancellation()
             guard downloadResult.succeeded, fileManager.fileExists(atPath: ipaURL.path) else {
-                throw PipelineError.downloadFailed
+                showStoreAcquisitionGuide(for: app)
+                return
             }
 
             try advanceJob(to: .preparingModel, detail: "正在检查并准备 enrollment 模型…")
@@ -562,12 +610,11 @@ final class IPADeskModel: ObservableObject {
                     plaintextVerified = report.plaintextVerified
                 }
             }
+            try Task.checkCancellation()
 
             if !storedModelUsable {
                 guard enrollmentSnapshotExists, let snapshotURL = enrollmentSnapshotURL else {
                     try? advanceJob(to: .failed)
-                    try? fileManager.removeItem(at: jobDirectory)
-                    currentJobDirectory = nil
                     route = .setup
                     setupMessage = "当前模型无法处理此 IPA。完成 enrollment 引导后继续。"
                     return
@@ -595,7 +642,7 @@ final class IPADeskModel: ObservableObject {
 
             try advanceJob(to: .decrypting, detail: "正在解密\(verification.encryptedImages) 个加密镜像…")
             let stagedOutput = jobDirectory.appendingPathComponent("decrypted.ipa")
-            let report = paths.reports.appendingPathComponent("\(UUID().uuidString).json")
+            let report = jobDirectory.appendingPathComponent("report.json")
             let decryptResult = try await unfairPlay.decrypt(
                 ipa: ipaURL,
                 output: stagedOutput,
@@ -610,6 +657,7 @@ final class IPADeskModel: ObservableObject {
 
             jobDetail = "正在校验 IPA 与主程序…"
             let inspection = try await IPAArchiveInspector().inspect(stagedOutput)
+            try Task.checkCancellation()
             guard inspection.mainExecutableDecrypted else { throw PipelineError.outputStillEncrypted }
             archiveIntegrityVerified = true
             mainExecutableDecrypted = true
@@ -630,14 +678,13 @@ final class IPADeskModel: ObservableObject {
             outputURL = output
             try advanceJob(to: .completed, detail: "解密完成。")
             jobFraction = 1
-            try? fileManager.removeItem(at: jobDirectory)
-            currentJobDirectory = nil
-            await refreshEnvironment()
         } catch is CancellationError {
             finishJob(error: nil, cancelled: true)
         } catch {
-            if isCancelling {
+            if Task.isCancelled {
                 finishJob(error: nil, cancelled: true)
+            } else if case PathError.unavailable = error {
+                finishJob(error: "本地目录不可用。", cancelled: false)
             } else if case PipelineError.accountExpired = error {
                 accountState = .signedOut
                 finishJob(error: "App Store 登录已失效，请重新登录后重试。", cancelled: false)
@@ -659,6 +706,7 @@ final class IPADeskModel: ObservableObject {
     }
 
     private func consumeProgress(_ output: String) {
+        guard jobTask?.isCancelled == false else { return }
         let lines = output.split(whereSeparator: \.isNewline)
         guard let line = lines.last else { return }
         let text = String(line)
@@ -677,21 +725,31 @@ final class IPADeskModel: ObservableObject {
     }
 
     private func finishJob(error: String?, cancelled: Bool) {
-        activeCommand = nil
-        isCancelling = false
         jobError = error
         if cancelled {
             try? advanceJob(to: .cancelled, detail: "任务已取消。")
         } else if error != nil {
             try? advanceJob(to: .failed, detail: "任务未完成。")
         }
-        if let currentJobDirectory { try? fileManager.removeItem(at: currentJobDirectory) }
-        currentJobDirectory = nil
+    }
+
+    private func showStoreAcquisitionGuide(for app: AppListing, message: String? = nil) {
+        try? advanceJob(to: .failed, detail: "App Store 下载失败。")
+
+        if let message {
+            storeDownloadIssue = message
+        } else if app.price == 0 {
+            storeDownloadIssue = "免费 App「\(app.name)」自动获取或下载失败。请在 App Store 中获取该 App 后返回重试。"
+        } else if let price = app.price, price > 0 {
+            storeDownloadIssue = "「\(app.name)」是付费 App，未自动购买。请先在 App Store 手动获取该 App 后返回重试。"
+        } else {
+            storeDownloadIssue = "无法确认「\(app.name)」的价格，因此未自动获取 license。请在 App Store 确认价格并获取该 App 后返回重试。"
+        }
+        route = .setup
     }
 
     private enum PathError: Error { case unavailable }
     private enum PipelineError: LocalizedError {
-        case downloadFailed
         case modelSetupFailed
         case verificationFailed
         case decryptionFailed
@@ -703,8 +761,6 @@ final class IPADeskModel: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .downloadFailed:
-                "App Store 下载失败。确认此账号可以获取该 App 后重试。"
             case .modelSetupFailed:
                 "模型生成失败。请确认原生 App Store 使用同一账号，并已安装并打开一款兼容 App。"
             case .verificationFailed:

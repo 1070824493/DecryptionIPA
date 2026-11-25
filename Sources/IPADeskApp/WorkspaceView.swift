@@ -8,13 +8,16 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView {
             SearchSidebar()
+                .id(model.jobState.stage.isTerminal)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
         } detail: {
             Group {
                 switch model.route {
                 case .detail: AppDetailView()
                 case .setup: SetupGuideView()
-                case .job: CrackProgressView()
+                case .job:
+                    // Keep the result's height from expanding the shared split layout.
+                    ScrollView { CrackProgressView() }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,46 +67,7 @@ private struct SearchSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 9) {
-                    AppBrandIcon(size: 30)
-                    Text("IPA Decryption").font(.headline)
-                    Spacer()
-                    StorefrontMenu()
-                }
-
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
-                    TextField("搜索 App Store", text: $model.searchQuery)
-                        .textFieldStyle(.plain)
-                        .onSubmit { Task { await model.search() } }
-                    if !model.searchQuery.isEmpty {
-                        Button {
-                            model.clearSearch()
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("清除搜索")
-                    }
-                    Button {
-                        Task { await model.search() }
-                    } label: {
-                        Image(systemName: "arrow.right")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isSearching)
-                    .help("搜索")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
-
-            Divider()
+            SearchSidebarHeader()
 
             List {
                 if model.isSearching && model.searchResults.isEmpty {
@@ -154,6 +118,66 @@ private struct SearchSidebar: View {
             .listStyle(.sidebar)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            SearchSidebarAccountFooter()
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+}
+
+private struct SearchSidebarHeader: View {
+    @EnvironmentObject private var model: IPADeskModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 9) {
+                    AppBrandIcon(size: 30)
+                    Text("IPA Decryption").font(.headline)
+                    Spacer()
+                    StorefrontMenu()
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                    TextField("搜索 App Store", text: $model.searchQuery)
+                        .textFieldStyle(.plain)
+                        .onSubmit { Task { await model.search() } }
+                    if !model.searchQuery.isEmpty {
+                        Button {
+                            model.clearSearch()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清除搜索")
+                    }
+                    Button {
+                        Task { await model.search() }
+                    } label: {
+                        Image(systemName: "arrow.right")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isSearching)
+                    .help("搜索")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            Divider()
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+}
+
+private struct SearchSidebarAccountFooter: View {
+    @EnvironmentObject private var model: IPADeskModel
+
+    var body: some View {
+        VStack(spacing: 0) {
             Divider()
             HStack(spacing: 8) {
                 Circle().fill(model.isAuthenticated ? .green : .orange).frame(width: 7, height: 7)
@@ -172,7 +196,6 @@ private struct SearchSidebar: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
     }
 }
 
