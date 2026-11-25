@@ -15,7 +15,7 @@ swift build -c release --arch arm64 --product IPADesk
 swift build -c release --arch arm64 --product IPADeskEnrollmentHelper
 bin_path=$(swift build -c release --arch arm64 --show-bin-path)
 
-app="${OUTPUT_APP:-$project_root/dist/IPA Desk.app}"
+app="${OUTPUT_APP:-$project_root/dist/IPA Decryption.app}"
 if [[ -e "$app" ]]; then
 	printf 'Output already exists: %s\nSet OUTPUT_APP to a new path to avoid replacing it.\n' "$app" >&2
 	exit 1
@@ -29,6 +29,7 @@ cp "$bin_path/IPADeskEnrollmentHelper" \
 	"$app/Contents/Library/LaunchDaemons/IPADeskEnrollmentHelper"
 cp .tools/bin/ipatool .tools/bin/unfairplay "$app/Contents/Resources/Tools/"
 cp Resources/AppInfo.plist "$app/Contents/Info.plist"
+cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp Resources/com.ipadesk.app.enrollment.plist \
 	"$app/Contents/Library/LaunchDaemons/com.ipadesk.app.enrollment.plist"
 chmod 755 "$app/Contents/MacOS/IPADesk" \

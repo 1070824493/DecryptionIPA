@@ -11,11 +11,9 @@ struct AccountLoginView: View {
             Spacer()
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
-                    Image(systemName: "shippingbox.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.tint)
+                    AppBrandIcon(size: 42)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("IPA Desk").font(.title3.weight(.semibold))
+                        Text("IPA Decryption").font(.title3.weight(.semibold))
                         Text("使用自己的 Apple Account 下载 App")
                             .font(.callout)
                             .foregroundStyle(.secondary)

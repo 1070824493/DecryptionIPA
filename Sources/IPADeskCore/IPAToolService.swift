@@ -31,6 +31,17 @@ public struct IPAToolService: Sendable {
     }
 
     @MainActor
+    public func logout() async throws {
+        let result = try await CommandRunner().run(
+            executable: locator.url(for: .ipatool),
+            arguments: ["auth", "revoke"]
+        )
+        guard result.succeeded else {
+            throw IPAToolError.logoutFailed(result.output)
+        }
+    }
+
+    @MainActor
     public func beginLogin(email: String) throws -> InteractiveCommandSession {
         try InteractiveCommandSession(
             executable: locator.url(for: .ipatool),
@@ -48,5 +59,17 @@ public struct IPAToolService: Sendable {
             ],
             onOutput: onOutput
         )
+    }
+}
+
+private enum IPAToolError: LocalizedError {
+    case logoutFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .logoutFailed(let output):
+            let details = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return details.isEmpty ? "ipatool could not revoke the saved App Store session." : details
+        }
     }
 }

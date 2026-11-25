@@ -38,6 +38,13 @@ struct SetupGuideView: View {
                         detail: model.helperDescription,
                         state: model.helperStatusPresentation
                     )
+                    if model.hasEnrollmentSnapshot {
+                        SetupStatusRow(
+                            title: "本机 enrollment 快照",
+                            detail: "已找到此前导出的快照；可在下载目标 IPA 后重新验证模型",
+                            state: SetupRowState(kind: .ready)
+                        )
+                    }
                     SetupStatusRow(
                         title: "本地解密模型",
                         detail: model.modelDescription,
@@ -45,7 +52,7 @@ struct SetupGuideView: View {
                     )
                 }
 
-                if model.helperState == .notRegistered || model.helperState == .requiresApproval {
+                if !model.canContinueSetup && (model.helperState == .notRegistered || model.helperState == .requiresApproval) {
                     HStack(spacing: 10) {
                         Button {
                             Task { await model.requestEnrollmentHelperApproval() }
@@ -59,7 +66,7 @@ struct SetupGuideView: View {
                                 .buttonStyle(.bordered)
                         }
                     }
-                } else if model.helperState == .unavailable {
+                } else if !model.canContinueSetup && model.helperState == .unavailable {
                     InlineNotice(
                         text: "此开发构建未安装可批准的 helper。正式分发包需要 Developer ID 签名并公证。",
                         style: .warning
@@ -68,7 +75,9 @@ struct SetupGuideView: View {
 
                 VStack(alignment: .leading, spacing: 13) {
                     SectionHeading(title: "在 Mac 上准备 enrollment", symbol: "1.circle")
-                    Text("使用与 IPA Desk 相同的 Apple Account，在 Mac App Store 安装并打开一款可在此 Mac 运行的 iPhone 或 iPad App。系统商店需要单独登录；若目标 App 不能在 Mac 安装，可用其他兼容 App 建立 enrollment。")
+                    Text(model.canContinueSetup
+                        ? "已发现本机模型或 enrollment 快照。继续后会先下载目标 IPA 并验证是否匹配；无需重复安装 App。"
+                        : "使用与 IPA Decryption 相同的 Apple Account，在 Mac App Store 安装并打开一款可在此 Mac 运行的 iPhone 或 iPad App。系统商店需要单独登录；若目标 App 不能在 Mac 安装，可用其他兼容 App 建立 enrollment。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

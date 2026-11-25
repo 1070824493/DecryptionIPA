@@ -84,6 +84,38 @@ struct IPADeskCoreTests {
         #expect(!UnfairPlayError.isSelectorMismatch("permission denied while reading report"))
     }
 
+    @Test func migratesExistingModelsAndNewestEnrollmentIntoPrivateStore() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("legacy", isDirectory: true)
+        let models = root.appendingPathComponent("support/Models", isDirectory: true)
+        let snapshot = root.appendingPathComponent("support/enrollment.snapshot")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("support"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = source.appendingPathComponent("model.bin")
+        let oldSnapshot = source.appendingPathComponent("enrollment.snapshot")
+        let newSnapshot = source.appendingPathComponent("enrollment-after-app.snapshot")
+        try Data("model".utf8).write(to: model)
+        try Data("old".utf8).write(to: oldSnapshot)
+        try Data("new".utf8).write(to: newSnapshot)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: oldSnapshot.path)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2)], ofItemAtPath: newSnapshot.path)
+
+        let result = try LegacyModelMigrator.migrate(
+            from: source,
+            to: models,
+            enrollmentSnapshot: snapshot
+        )
+
+        #expect(result.modelFilesImported == 1)
+        #expect(result.enrollmentSnapshotImported)
+        #expect(try Data(contentsOf: models.appendingPathComponent("model.bin")) == Data("model".utf8))
+        #expect(try Data(contentsOf: snapshot) == Data("new".utf8))
+        let permissions = try FileManager.default.attributesOfItem(atPath: snapshot.path)[.posixPermissions] as? NSNumber
+        #expect(permissions?.intValue == 0o600)
+    }
+
     @Test func machOInspectorReadsEncryptionIdentifier() throws {
         var bytes: [UInt8] = []
         func append(_ value: UInt32) {

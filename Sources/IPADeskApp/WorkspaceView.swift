@@ -20,17 +20,42 @@ struct WorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        Circle().fill(.green).frame(width: 7, height: 7)
-                        Text(model.accountEmail ?? "App Store 已登录")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                    Menu {
+                        if let email = model.accountEmail {
+                            Text(email)
+                            Divider()
+                        }
+                        Button(role: .destructive) {
+                            Task { await model.logout() }
+                        } label: {
+                            Label("退出 Apple Account", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                        .disabled(model.isLoggingOut)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(.green).frame(width: 7, height: 7)
+                            Text(model.accountEmail ?? "App Store 已登录")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
+                    .menuStyle(.borderlessButton)
+                    .help("Apple Account")
                 }
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .alert("无法退出 Apple Account", isPresented: Binding(
+            get: { model.accountActionError != nil },
+            set: { if !$0 { model.clearAccountActionError() } }
+        )) {
+            Button("好", role: .cancel) { model.clearAccountActionError() }
+        } message: {
+            Text(model.accountActionError ?? "")
+        }
     }
 }
 
@@ -41,10 +66,8 @@ private struct SearchSidebar: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 9) {
-                    Image(systemName: "shippingbox.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.tint)
-                    Text("IPA Desk").font(.headline)
+                    AppBrandIcon(size: 30)
+                    Text("IPA Decryption").font(.headline)
                     Spacer()
                     StorefrontMenu()
                 }
@@ -82,14 +105,34 @@ private struct SearchSidebar: View {
 
             Divider()
 
-            if model.isSearching && model.searchResults.isEmpty {
-                ProgressView("正在搜索…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = model.searchError {
-                ContentMessage(symbol: "wifi.exclamationmark", title: "搜索失败", detail: error)
-            } else if model.searchResults.isEmpty {
-                ContentMessage(symbol: "magnifyingglass", title: "搜索 App Store", detail: "输入 App 名称或关键词。")
-            } else {
-                List {
+            List {
+                if model.isSearching && model.searchResults.isEmpty {
+                    ProgressView("正在搜索…")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .listRowSeparator(.hidden)
+                } else if let error = model.searchError {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("搜索失败").font(.headline)
+                            Text(error).font(.callout).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "wifi.exclamationmark").foregroundStyle(.secondary)
+                    }
+                    .listRowSeparator(.hidden)
+                } else if model.searchResults.isEmpty {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("搜索 App Store").font(.headline)
+                            Text("输入 App 名称或关键词。")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    }
+                    .listRowSeparator(.hidden)
+                } else {
                     Section("搜索结果 · \(model.searchResults.count)") {
                         ForEach(model.searchResults) { app in
                             Button {
@@ -107,8 +150,9 @@ private struct SearchSidebar: View {
                         }
                     }
                 }
-                .listStyle(.sidebar)
             }
+            .listStyle(.sidebar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
             HStack(spacing: 8) {
@@ -129,6 +173,19 @@ private struct SearchSidebar: View {
             .padding(.vertical, 10)
         }
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+}
+
+struct AppBrandIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 

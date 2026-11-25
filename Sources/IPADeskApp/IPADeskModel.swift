@@ -45,6 +45,8 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var isLoadingDetails = false
     @Published private(set) var searchError: String?
     @Published private(set) var loginError: String?
+    @Published private(set) var accountActionError: String?
+    @Published private(set) var isLoggingOut = false
     @Published private(set) var environmentError: String?
     @Published private(set) var setupMessage = ""
     @Published private(set) var isExportingEnrollment = false
@@ -93,11 +95,13 @@ final class IPADeskModel: ObservableObject {
     var isRunningJob: Bool { !jobState.stage.isTerminal && jobState.stage != .idle }
     var canContinueSetup: Bool { enrollmentSnapshotExists || hasUsableModel }
     var hasStoredModel: Bool { hasUsableModel }
+    var hasEnrollmentSnapshot: Bool { enrollmentSnapshotExists }
     var helperDescription: String {
         switch helperState {
         case .enabled: "已批准；只用于读取本机 enrollment"
         case .requiresApproval: "等待在系统设置中批准"
         case .notRegistered: "尚未注册"
+        case .unavailable where canContinueSetup: "当前构建无法注册 helper；已发现本机模型或快照，可直接尝试砸壳"
         case .unavailable: "当前构建未包含可批准的签名 helper"
         }
     }
@@ -105,7 +109,7 @@ final class IPADeskModel: ObservableObject {
         switch helperState {
         case .enabled: SetupRowState(kind: .ready)
         case .requiresApproval, .notRegistered: SetupRowState(kind: .attention)
-        case .unavailable: SetupRowState(kind: .unavailable)
+        case .unavailable: SetupRowState(kind: canContinueSetup ? .attention : .unavailable)
         }
     }
     var modelDescription: String {
@@ -140,6 +144,7 @@ final class IPADeskModel: ObservableObject {
 
         do {
             paths = try AppPaths()
+            migrateLegacyModelData()
             helperState = enrollmentHelper.state
             if let account = await ipatool.accountInfo() {
                 accountState = .signedIn(account.email)
@@ -196,6 +201,29 @@ final class IPADeskModel: ObservableObject {
         loginTwoFactorCode = ""
         isLoggingIn = false
         loginPrompt = .credentials
+    }
+
+    func logout() async {
+        guard !isLoggingOut else { return }
+        isLoggingOut = true
+        defer { isLoggingOut = false }
+
+        do {
+            try await ipatool.logout()
+            accountState = .signedOut
+            accountActionError = nil
+            searchResults = []
+            selectedApp = nil
+            searchQuery = ""
+            searchError = nil
+            route = .detail
+        } catch {
+            accountActionError = "退出 Apple Account 失败：\(error.localizedDescription)"
+        }
+    }
+
+    func clearAccountActionError() {
+        accountActionError = nil
     }
 
     private func receiveLoginOutput(_ chunk: String) {
@@ -298,12 +326,14 @@ final class IPADeskModel: ObservableObject {
 
     func refreshEnvironment() async {
         helperState = enrollmentHelper.state
-        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
         guard let paths else {
             modelAvailability = .invalid
             environmentError = "本地应用目录不可用。"
             return
         }
+
+        migrateLegacyModelData()
+        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
 
         let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "bin" } ?? []
@@ -334,7 +364,7 @@ final class IPADeskModel: ObservableObject {
             try enrollmentHelper.requestRegistration()
             helperState = enrollmentHelper.state
             if helperState == .requiresApproval {
-                setupMessage = "请在系统设置中允许 IPA Desk enrollment helper，然后返回此处刷新。"
+                setupMessage = "请在系统设置中允许 IPA Decryption enrollment helper，然后返回此处刷新。"
                 enrollmentHelper.openApprovalSettings()
             } else if helperState == .enabled {
                 setupMessage = "enrollment helper 已获批准。"
@@ -402,7 +432,9 @@ final class IPADeskModel: ObservableObject {
 
     func openNativeAppStore() {
         let appURL = URL(fileURLWithPath: "/Applications/App Store.app")
-        if fileManager.fileExists(atPath: appURL.path) { NSWorkspace.shared.open(appURL) }
+        guard fileManager.fileExists(atPath: appURL.path) else { return }
+        waitingForStoreReturn = true
+        NSWorkspace.shared.open(appURL)
     }
 
     func appDidBecomeActive() {
@@ -411,9 +443,52 @@ final class IPADeskModel: ObservableObject {
             await refreshEnvironment()
             if route == .setup && waitingForStoreReturn {
                 waitingForStoreReturn = false
-                setupMessage = "已返回 IPA Desk。确认刚才已安装并打开兼容 App，然后刷新 enrollment 状态。"
+                if helperState == .enabled {
+                    await refreshEnrollment()
+                } else if canContinueSetup {
+                    setupMessage = "已检测到此前保存的本机模型或 enrollment 快照。无需重新安装 App，可直接继续；重新读取系统 enrollment 需要已批准的 helper。"
+                } else {
+                    setupMessage = "已返回 IPA Decryption。此开发构建无法读取系统 enrollment；请使用已批准 helper 的正式签名版本，或从现有模型继续。"
+                }
             }
         }
+    }
+
+    private func migrateLegacyModelData() {
+        guard let paths, let source = legacyModelDirectory(), source.standardizedFileURL != paths.models.standardizedFileURL else {
+            return
+        }
+        guard let snapshotURL = enrollmentSnapshotURL else { return }
+        _ = try? LegacyModelMigrator.migrate(
+            from: source,
+            to: paths.models,
+            enrollmentSnapshot: snapshotURL,
+            fileManager: fileManager
+        )
+    }
+
+    private func legacyModelDirectory() -> URL? {
+        let roots = [
+            Bundle.main.bundleURL.deletingLastPathComponent(),
+            URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
+        ]
+        var visited = Set<String>()
+
+        for root in roots {
+            var candidate = root.standardizedFileURL
+            for _ in 0..<8 {
+                guard visited.insert(candidate.path).inserted else { break }
+                let legacy = candidate.appendingPathComponent(".tools/data/unfairplay-model", isDirectory: true)
+                var isDirectory: ObjCBool = false
+                if fileManager.fileExists(atPath: legacy.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    return legacy
+                }
+                let parent = candidate.deletingLastPathComponent()
+                guard parent != candidate else { break }
+                candidate = parent
+            }
+        }
+        return nil
     }
 
     func continueSetup() {

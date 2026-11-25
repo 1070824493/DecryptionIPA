@@ -111,7 +111,7 @@ public enum EnrollmentHelperError: LocalizedError {
         case .unsupportedOS:
             "Enrollment export requires macOS 13 or later."
         case .approvalRequired:
-            "Allow the IPA Desk enrollment helper in System Settings, then try again."
+            "Allow the IPA Decryption enrollment helper in System Settings, then try again."
         case .connectionInterrupted:
             "The enrollment helper connection was interrupted."
         case .invalidResponse:
