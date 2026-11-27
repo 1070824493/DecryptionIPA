@@ -38,16 +38,26 @@ struct AccountLoginView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.loginTwoFactorCode.isEmpty)
                 } else if model.isLoggingIn {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(model.loginPrompt == .waitingForPassword ? "正在安全提交登录信息…" : "正在连接 App Store…")
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(model.loginPrompt == .waitingForPassword ? "正在安全提交登录信息…" : "正在连接 App Store…")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("取消") { model.cancelLogin() }
+                                .buttonStyle(.borderless)
+                        }
+                        Text("首次登录可能需要较长时间，请保持此窗口打开并耐心等待。")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("取消") { model.cancelLogin() }
-                            .buttonStyle(.borderless)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
+                        Text("请登录与此 Mac 上 App Store 相同的 Apple Account。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         TextField("Apple Account 邮箱或手机号", text: $email)
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()

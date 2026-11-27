@@ -3,6 +3,7 @@ import Foundation
 public struct AppPaths: Sendable {
     public let root: URL
     public let models: URL
+    public let enrollmentSnapshot: URL
     public let jobs: URL
     public let downloads: URL
 
@@ -16,6 +17,7 @@ public struct AppPaths: Sendable {
 
         root = support
         models = support.appendingPathComponent("Models", isDirectory: true)
+        enrollmentSnapshot = support.appendingPathComponent("enrollment.snapshot")
         jobs = fileManager.temporaryDirectory.appendingPathComponent("com.ipadesk.app-jobs", isDirectory: true)
         downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)

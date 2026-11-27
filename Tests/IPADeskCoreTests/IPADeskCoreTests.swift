@@ -3,9 +3,17 @@ import Testing
 @testable import IPADeskCore
 
 struct IPADeskCoreTests {
+    @Test func enrollmentExportCommandQuotesPathsAndWritesToAppSupportSnapshot() {
+        let command = EnrollmentExportCommand.make(
+            tool: URL(fileURLWithPath: "/Volumes/Example Project/.tools/bin/unfairplay")
+        )
+
+        #expect(command == "sudo '/Volumes/Example Project/.tools/bin/unfairplay' export-enrollment --output \"$HOME/Library/Application Support/IPA Desk/enrollment.snapshot\" && sudo chown \"$(id -u):$(id -g)\" \"$HOME/Library/Application Support/IPA Desk/enrollment.snapshot\" && chmod 600 \"$HOME/Library/Application Support/IPA Desk/enrollment.snapshot\"")
+    }
+
     @Test func searchResponseMapsAppleFieldNames() throws {
         let data = Data("""
-        {"resultCount":1,"results":[{"trackId":6759510126,"trackName":"Cortisol+ Stress Monitor & HRV","artistName":"Elevated Systems LLC","bundleId":"com.elevatedsystems.cortisolplus","version":"5.9","price":0,"formattedPrice":"Free","artworkUrl512":"https://example.com/icon.png","trackViewUrl":"https://apps.apple.com/us/app/example/id6759510126","description":"Stress and HRV","minimumOsVersion":"17.0"}]}
+        {"resultCount":1,"results":[{"trackId":6759510126,"trackName":"Cortisol+ Stress Monitor & HRV","artistName":"Elevated Systems LLC","bundleId":"com.elevatedsystems.cortisolplus","version":"5.9","price":0,"formattedPrice":"Free","artworkUrl512":"https://example.com/icon.png","trackViewUrl":"https://apps.apple.com/us/app/example/id6759510126","description":"Stress and HRV","minimumOsVersion":"17.0","fileSizeBytes":"1048576"}]}
         """.utf8)
 
         let response = try JSONDecoder().decode(AppleSearchResponse.self, from: data)
@@ -14,6 +22,8 @@ struct IPADeskCoreTests {
         #expect(response.results[0].id == 6759510126)
         #expect(response.results[0].developer == "Elevated Systems LLC")
         #expect(response.results[0].artworkURL?.absoluteString == "https://example.com/icon.png")
+        #expect(response.results[0].fileSizeBytes == "1048576")
+        #expect(response.results[0].formattedFileSize != nil)
     }
 
     @Test func onlyKnownFreeAppsAutomaticallyAcquireAStoreLicense() {

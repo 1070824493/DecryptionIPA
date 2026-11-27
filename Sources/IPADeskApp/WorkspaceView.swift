@@ -296,6 +296,7 @@ private struct AppDetailView: View {
                                 MetadataText("版本 \(app.version ?? "—")")
                                 MetadataText(app.formattedPrice ?? (app.price == 0 ? "免费" : "App Store"))
                                 if let minimumOS = app.minimumOSVersion { MetadataText("iOS \(minimumOS)+") }
+                                if let fileSize = app.formattedFileSize { MetadataText("包体积 \(fileSize)") }
                             }
                         }
                         Spacer(minLength: 12)
@@ -422,8 +423,6 @@ private struct EnvironmentSummary: View {
         HStack(spacing: 14) {
             Label(model.modelDescription, systemImage: model.hasStoredModel ? "checkmark.circle.fill" : "circle.dashed")
                 .foregroundStyle(model.hasStoredModel ? .green : .secondary)
-            Label(model.helperDescription, systemImage: model.helperState == .enabled ? "checkmark.circle.fill" : "lock.shield")
-                .foregroundStyle(model.helperState == .enabled ? .green : .secondary)
         }
         .font(.caption)
         .lineLimit(1)

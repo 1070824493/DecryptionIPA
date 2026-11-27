@@ -14,6 +14,7 @@ struct AppPathsTests {
         #expect(fileManager.fileExists(atPath: paths.jobs.path))
         #expect(fileManager.fileExists(atPath: paths.models.path))
         #expect(try fileManager.contentsOfDirectory(atPath: paths.root.path) == ["Models"])
+        #expect(paths.enrollmentSnapshot.path == paths.root.appendingPathComponent("enrollment.snapshot").path)
     }
 }
 

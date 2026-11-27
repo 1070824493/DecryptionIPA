@@ -35,7 +35,6 @@ final class IPADeskModel: ObservableObject {
     private let searchService = AppleSearchService()
     private let ipatool = IPAToolService()
     private let unfairPlay = UnfairPlayService()
-    private let enrollmentHelper = EnrollmentHelperClient()
     private let fileManager = FileManager.default
 
     @Published private(set) var accountState: AccountState = .checking
@@ -49,11 +48,10 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var accountActionError: String?
     @Published private(set) var isLoggingOut = false
     @Published private(set) var environmentError: String?
-    @Published private(set) var setupMessage = ""
     @Published private(set) var storeDownloadIssue: String?
-    @Published private(set) var isExportingEnrollment = false
+    @Published private(set) var enrollmentRefreshMessage = ""
+    @Published private(set) var didCopyEnrollmentCommand = false
     @Published private(set) var modelAvailability: ModelAvailability = .checking
-    @Published private(set) var helperState: EnrollmentHelperState = .unavailable
     @Published private(set) var enrollmentSnapshotExists = false
     @Published private(set) var route: WorkspaceRoute = .detail
     @Published private(set) var jobState = CrackJobState()
@@ -96,21 +94,10 @@ final class IPADeskModel: ObservableObject {
     var canContinueSetup: Bool { enrollmentSnapshotExists || hasUsableModel }
     var hasStoredModel: Bool { hasUsableModel }
     var hasEnrollmentSnapshot: Bool { enrollmentSnapshotExists }
-    var helperDescription: String {
-        switch helperState {
-        case .enabled: "已批准；只用于读取本机 enrollment"
-        case .requiresApproval: "等待在系统设置中批准"
-        case .notRegistered: "尚未注册"
-        case .unavailable where canContinueSetup: "当前构建无法注册 helper；已发现本机模型或快照，可直接尝试砸壳"
-        case .unavailable: "当前构建未包含可批准的签名 helper"
-        }
-    }
-    var helperStatusPresentation: SetupRowState {
-        switch helperState {
-        case .enabled: SetupRowState(kind: .ready)
-        case .requiresApproval, .notRegistered: SetupRowState(kind: .attention)
-        case .unavailable: SetupRowState(kind: canContinueSetup ? .attention : .unavailable)
-        }
+    var enrollmentExportCommand: String {
+        let tool = (try? ToolLocator().url(for: .unfairplay))
+            ?? URL(fileURLWithPath: ".tools/bin/unfairplay", relativeTo: URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true))
+        return EnrollmentExportCommand.make(tool: tool)
     }
     var modelDescription: String {
         switch modelAvailability {
@@ -135,7 +122,7 @@ final class IPADeskModel: ObservableObject {
     }
 
     private var enrollmentSnapshotURL: URL? {
-        paths?.root.appendingPathComponent("enrollment.snapshot")
+        paths?.enrollmentSnapshot
     }
 
     func bootstrap() async {
@@ -145,7 +132,6 @@ final class IPADeskModel: ObservableObject {
         do {
             paths = try AppPaths()
             migrateLegacyModelData()
-            helperState = enrollmentHelper.state
             if let account = await ipatool.accountInfo() {
                 accountState = .signedIn(account.email)
                 await refreshEnvironment()
@@ -321,12 +307,11 @@ final class IPADeskModel: ObservableObject {
 
     func showSetup() {
         route = .setup
-        setupMessage = ""
+        enrollmentRefreshMessage = ""
         Task { await refreshEnvironment() }
     }
 
     func refreshEnvironment() async {
-        helperState = enrollmentHelper.state
         guard let paths else {
             modelAvailability = .invalid
             environmentError = "本地应用目录不可用。"
@@ -334,7 +319,7 @@ final class IPADeskModel: ObservableObject {
         }
 
         migrateLegacyModelData()
-        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
+        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.isReadableFile(atPath: $0.path) } ?? false
 
         let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "bin" } ?? []
@@ -360,51 +345,20 @@ final class IPADeskModel: ObservableObject {
         }
     }
 
-    func requestEnrollmentHelperApproval() async {
-        do {
-            try enrollmentHelper.requestRegistration()
-            helperState = enrollmentHelper.state
-            if helperState == .requiresApproval {
-                setupMessage = "请在系统设置中允许 IPA Decryption enrollment helper，然后返回此处刷新。"
-                enrollmentHelper.openApprovalSettings()
-            } else if helperState == .enabled {
-                setupMessage = "enrollment helper 已获批准。"
-            } else {
-                setupMessage = "helper 尚未就绪；请将 App 放在固定位置并使用 Developer ID 签名版本。"
-            }
-        } catch {
-            helperState = enrollmentHelper.state
-            setupMessage = "无法注册 enrollment helper：\(error.localizedDescription)"
-        }
-    }
-
-    func openHelperApprovalSettings() {
-        enrollmentHelper.openApprovalSettings()
+    func copyEnrollmentExportCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(enrollmentExportCommand, forType: .string)
+        didCopyEnrollmentCommand = true
     }
 
     func refreshEnrollment() async {
         await refreshEnvironment()
-        guard helperState == .enabled else {
-            setupMessage = helperState == .requiresApproval
-                ? "请先在系统设置中允许 helper。"
-                : "请先完成 enrollment helper 批准。"
+        guard let snapshotURL = enrollmentSnapshotURL,
+              fileManager.isReadableFile(atPath: snapshotURL.path) else {
+            enrollmentRefreshMessage = "尚未找到可读取的 enrollment。请先在终端运行上方命令，再刷新状态。"
             return
         }
-
-        isExportingEnrollment = true
-        defer { isExportingEnrollment = false }
-        do {
-            guard let paths, let snapshotURL = enrollmentSnapshotURL else { throw PathError.unavailable }
-            let data = try await enrollmentHelper.exportEnrollment()
-            try fileManager.createDirectory(at: paths.root, withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
-            try data.write(to: snapshotURL, options: .atomic)
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: snapshotURL.path)
-            enrollmentSnapshotExists = true
-            setupMessage = "已读取本机 enrollment。继续后将下载目标 IPA、生成/验证模型并解密。"
-        } catch {
-            setupMessage = "尚未读取到有效 enrollment。请确认已在原生 App Store 登录，并已安装、打开一款可在此 Mac 运行的 iPhone/iPad App。"
-        }
+        enrollmentRefreshMessage = "已发现 enrollment 快照，可以继续砸壳。"
     }
 
     func openSelectedStorePage() {
@@ -444,13 +398,7 @@ final class IPADeskModel: ObservableObject {
             await refreshEnvironment()
             if route == .setup && waitingForStoreReturn {
                 waitingForStoreReturn = false
-                if helperState == .enabled {
-                    await refreshEnrollment()
-                } else if canContinueSetup {
-                    setupMessage = "已检测到此前保存的本机模型或 enrollment 快照。无需重新安装 App，可直接继续；重新读取系统 enrollment 需要已批准的 helper。"
-                } else {
-                    setupMessage = "已返回 IPA Decryption。此开发构建无法读取系统 enrollment；请使用已批准 helper 的正式签名版本，或从现有模型继续。"
-                }
+                await refreshEnrollment()
             }
         }
     }
@@ -616,7 +564,7 @@ final class IPADeskModel: ObservableObject {
                 guard enrollmentSnapshotExists, let snapshotURL = enrollmentSnapshotURL else {
                     try? advanceJob(to: .failed)
                     route = .setup
-                    setupMessage = "当前模型无法处理此 IPA。完成 enrollment 引导后继续。"
+                    enrollmentRefreshMessage = "当前模型无法处理此 IPA。请按上方步骤导出 enrollment，再刷新状态。"
                     return
                 }
                 guard accountStateIsSignedIn else { throw PipelineError.accountExpired }

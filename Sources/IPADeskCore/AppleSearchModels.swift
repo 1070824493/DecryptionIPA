@@ -19,6 +19,13 @@ public struct AppListing: Decodable, Identifiable, Hashable, Sendable {
     public let minimumOSVersion: String?
     public let fileSizeBytes: String?
 
+    public var formattedFileSize: String? {
+        guard let fileSizeBytes,
+              let bytes = Int64(fileSizeBytes),
+              bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id = "trackId"
         case name = "trackName"

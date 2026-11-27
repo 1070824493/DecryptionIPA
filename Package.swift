@@ -6,13 +6,11 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "IPADeskCore", targets: ["IPADeskCore"]),
-        .executable(name: "IPADesk", targets: ["IPADeskApp"]),
-        .executable(name: "IPADeskEnrollmentHelper", targets: ["IPADeskEnrollmentHelper"])
+        .executable(name: "IPADesk", targets: ["IPADeskApp"])
     ],
     targets: [
         .target(name: "IPADeskCore"),
         .executableTarget(name: "IPADeskApp", dependencies: ["IPADeskCore"]),
-        .executableTarget(name: "IPADeskEnrollmentHelper"),
         .testTarget(name: "IPADeskCoreTests", dependencies: ["IPADeskCore"])
     ]
 )
