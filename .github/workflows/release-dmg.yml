@@ -1,0 +1,38 @@
+name: Build and publish DMG
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build unnotarized DMG
+        run: Scripts/build-dmg.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_SHA::12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/IPA-Decryption-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/IPA-Decryption-arm64.dmg \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "IPA Decryption ${GITHUB_SHA::12}" \
+              --notes "Automated unnotarized arm64 DMG build from commit ${GITHUB_SHA}. No Developer ID certificate is used."
+          fi

@@ -31,7 +31,9 @@ chmod 755 "$app/Contents/MacOS/IPADesk" \
 	"$app/Contents/Resources/Tools/ipatool" \
 	"$app/Contents/Resources/Tools/unfairplay"
 
-if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+if [[ "${SKIP_CODE_SIGNING:-0}" == "1" ]]; then
+	printf 'Built without Developer ID code signing.\n'
+elif [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
 	for binary in \
 		"$app/Contents/Resources/Tools/ipatool" \
 		"$app/Contents/Resources/Tools/unfairplay" \
