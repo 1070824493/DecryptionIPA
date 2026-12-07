@@ -18,5 +18,6 @@ app="$staging/IPA Decryption.app"
 OUTPUT_APP="$app" Scripts/package-app.sh
 codesign --verify --deep --strict --verbose=2 "$app"
 cp README.md "$staging/README.md"
+ln -s /Applications "$staging/Applications"
 hdiutil create -volname "IPA Decryption" -srcfolder "$staging" -ov -format UDZO "$dmg"
 printf 'Built %s\n' "$dmg"

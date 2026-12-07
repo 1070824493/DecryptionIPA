@@ -15,7 +15,7 @@
 ## 下载与安装
 
 1. 打开 [GitHub Releases](https://github.com/1070824493/DecryptionIPA/releases/latest)，下载 `IPA-Decryption-arm64.dmg`。
-2. 打开 DMG，将 `IPA Decryption.app` 拖入「应用程序」文件夹。
+2. 打开 DMG，将 `IPA Decryption.app` 拖到旁边的「Applications」图标完成安装。
 3. 首次打开时，macOS 会提示应用来自未认证开发者。请在 Finder 的「应用程序」中按住 Control 键点按 `IPA Decryption.app`，选择「打开」，并在确认对话框再次选择「打开」。
 4. 如果右键打开后仍被阻止，前往「系统设置」>「隐私与安全性」，在安全性区域选择「仍要打开」或「允许打开」，再确认启动。
 
