@@ -10,7 +10,7 @@
 
 - Apple 芯片 Mac（arm64）
 - macOS 13 或更新版本
-- 使用与目标 App 相同 Apple Account 的 Mac App Store 账号
+- IPA Decryption 应用内登录与 Mac App Store 登录使用同一个 Apple Account
 
 ## 下载与安装
 
@@ -23,7 +23,7 @@
 
 ## 使用流程
 
-1. 使用与目标 App 相同的 Apple Account 登录 Mac App Store，并安装、打开一款可在此 Mac 运行的 iPhone 或 iPad App。
+1. 使用与 IPA Decryption 应用内登录相同的 Apple Account 登录 Mac App Store，然后安装并打开一款可在此 Mac 运行的 iPhone 或 iPad App。该 App 无需与待处理的 App 相同。
 2. 启动 IPA Decryption，按界面中的设置步骤导出 enrollment。快照保存在当前 Mac 用户的应用支持目录中。
 3. 在应用中登录 Apple Account，搜索或选择需要处理的 App。
 4. 下载目标 IPA 并开始验证与解密。目标 IPA 需要与 enrollment 模型匹配。
@@ -50,10 +50,6 @@ Scripts/build-dmg.sh
 ```
 
 构建结果写入 `dist/IPA-Decryption-arm64.dmg`。将其挂载后，DMG 中包含应用和本安装说明。
-
-## 自动构建
-
-向 `master` 推送代码时，GitHub Actions 会先运行 `swift test`，再使用公开 macOS arm64 runner 构建未使用 Developer ID 签名或 Apple 公证的 DMG，并将 DMG 附加到以提交号命名的 GitHub Release。工作流不上传 Actions artifact，也不启用 Actions cache。
 
 ## 隐私
 
