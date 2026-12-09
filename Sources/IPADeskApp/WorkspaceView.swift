@@ -18,6 +18,7 @@ struct WorkspaceView: View {
                 case .job:
                     // Keep the result's height from expanding the shared split layout.
                     ScrollView { CrackProgressView() }
+                case .settings: SettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -33,7 +34,7 @@ struct WorkspaceView: View {
                         } label: {
                             Label("退出 Apple Account", systemImage: "rectangle.portrait.and.arrow.right")
                         }
-                        .disabled(model.isLoggingOut)
+                        .disabled(model.isLoggingOut || model.isRunningJob)
                     } label: {
                         HStack(spacing: 8) {
                             Circle().fill(.green).frame(width: 7, height: 7)
@@ -47,6 +48,16 @@ struct WorkspaceView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .help("Apple Account")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.showSettings()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .help("设置")
+                    .accessibilityLabel("设置")
+                    .disabled(model.isRunningJob)
                 }
             }
         }

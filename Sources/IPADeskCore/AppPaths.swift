@@ -1,7 +1,16 @@
 import Foundation
+import CryptoKit
+
+public struct AccountProfilePaths: Sendable {
+    public let identifier: String
+    public let root: URL
+    public let models: URL
+    public let enrollmentSnapshot: URL
+}
 
 public struct AppPaths: Sendable {
     public let root: URL
+    // These shared paths are retained for one-time migration from older releases.
     public let models: URL
     public let enrollmentSnapshot: URL
     public let jobs: URL
@@ -26,6 +35,39 @@ public struct AppPaths: Sendable {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         }
+    }
+
+    public func accountProfile(for email: String, fileManager: FileManager = .default) throws -> AccountProfilePaths {
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(with: Locale(identifier: "en_US_POSIX"))
+        guard !normalizedEmail.isEmpty else { throw AppPathsError.emptyAccountEmail }
+
+        let identifier = SHA256.hash(data: Data(normalizedEmail.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let accountsRoot = root.appendingPathComponent("Accounts", isDirectory: true)
+        let profileRoot = accountsRoot.appendingPathComponent(identifier, isDirectory: true)
+        let profileModels = profileRoot.appendingPathComponent("Models", isDirectory: true)
+
+        for directory in [accountsRoot, profileRoot, profileModels] {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
+
+        return AccountProfilePaths(
+            identifier: identifier,
+            root: profileRoot,
+            models: profileModels,
+            enrollmentSnapshot: profileRoot.appendingPathComponent("enrollment.snapshot")
+        )
+    }
+}
+
+public enum AppPathsError: LocalizedError {
+    case emptyAccountEmail
+
+    public var errorDescription: String? {
+        "A signed-in Apple Account email is required to locate its model profile."
     }
 }
 

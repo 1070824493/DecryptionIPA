@@ -21,6 +21,7 @@ enum WorkspaceRoute: Equatable {
     case detail
     case setup
     case job
+    case settings
 }
 
 enum ModelAvailability: Equatable {
@@ -46,6 +47,7 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var searchError: String?
     @Published private(set) var loginError: String?
     @Published private(set) var accountActionError: String?
+    @Published private(set) var settingsActionError: String?
     @Published private(set) var isLoggingOut = false
     @Published private(set) var environmentError: String?
     @Published private(set) var storeDownloadIssue: String?
@@ -78,6 +80,7 @@ final class IPADeskModel: ObservableObject {
     private var paths: AppPaths?
     private var jobTask: Task<Void, Never>?
     private var waitingForStoreReturn = false
+    private var environmentRefreshGeneration = 0
 
     var isAuthenticated: Bool {
         if case .signedIn = accountState { return true }
@@ -97,13 +100,14 @@ final class IPADeskModel: ObservableObject {
     var enrollmentExportCommand: String {
         let tool = (try? ToolLocator().url(for: .unfairplay))
             ?? URL(fileURLWithPath: ".tools/bin/unfairplay", relativeTo: URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true))
-        return EnrollmentExportCommand.make(tool: tool)
+        guard let profile = currentAccountProfilePaths else { return "" }
+        return EnrollmentExportCommand.make(tool: tool, profile: profile)
     }
     var modelDescription: String {
         switch modelAvailability {
         case .checking: "正在检查…"
         case .missing: "尚未生成模型"
-        case .available(let count): "\(count) 个本地模型；会对目标 IPA 单独验证"
+        case .available(let count): "\(count) 个此账号的本地模型；会对目标 IPA 单独验证"
         case .invalid: "模型不可用或检查失败"
         }
     }
@@ -121,8 +125,9 @@ final class IPADeskModel: ObservableObject {
         return false
     }
 
-    private var enrollmentSnapshotURL: URL? {
-        paths?.enrollmentSnapshot
+    private var currentAccountProfilePaths: AccountProfilePaths? {
+        guard let paths, let accountEmail else { return nil }
+        return try? paths.accountProfile(for: accountEmail, fileManager: fileManager)
     }
 
     func bootstrap() async {
@@ -131,7 +136,6 @@ final class IPADeskModel: ObservableObject {
 
         do {
             paths = try AppPaths()
-            migrateLegacyModelData()
             if let account = await ipatool.accountInfo() {
                 accountState = .signedIn(account.email)
                 await refreshEnvironment()
@@ -202,6 +206,10 @@ final class IPADeskModel: ObservableObject {
             selectedApp = nil
             searchQuery = ""
             searchError = nil
+            enrollmentSnapshotExists = false
+            modelAvailability = .missing
+            environmentError = nil
+            didCopyEnrollmentCommand = false
             route = .detail
         } catch {
             accountActionError = "退出 Apple Account 失败：\(error.localizedDescription)"
@@ -210,6 +218,52 @@ final class IPADeskModel: ObservableObject {
 
     func clearAccountActionError() {
         accountActionError = nil
+    }
+
+    func showSettings() {
+        guard !isRunningJob else { return }
+        route = .settings
+    }
+
+    func openCurrentAccountFiles() {
+        guard let profile = currentAccountProfilePaths else {
+            settingsActionError = "无法定位当前账号的文件目录。"
+            return
+        }
+        guard NSWorkspace.shared.open(profile.root) else {
+            settingsActionError = "无法在 Finder 中打开当前账号的文件目录。"
+            return
+        }
+        settingsActionError = nil
+    }
+
+    func resetCurrentAccountFiles() {
+        guard !isRunningJob, !isLoggingOut else {
+            settingsActionError = "请等待当前操作完成后再重置账号配置。"
+            return
+        }
+        guard let profile = currentAccountProfilePaths else {
+            settingsActionError = "无法定位当前账号的文件目录。"
+            return
+        }
+
+        do {
+            try fileManager.removeItem(at: profile.root)
+            environmentRefreshGeneration += 1
+            enrollmentSnapshotExists = false
+            modelAvailability = .missing
+            environmentError = nil
+            enrollmentRefreshMessage = "当前账号的 enrollment 和模型已清空，请重新配置。"
+            didCopyEnrollmentCommand = false
+            settingsActionError = nil
+            route = .setup
+        } catch {
+            settingsActionError = "清空当前账号配置失败：\(error.localizedDescription)"
+        }
+    }
+
+    func clearSettingsActionError() {
+        settingsActionError = nil
     }
 
     private func receiveLoginOutput(_ chunk: String) {
@@ -312,16 +366,34 @@ final class IPADeskModel: ObservableObject {
     }
 
     func refreshEnvironment() async {
+        environmentRefreshGeneration += 1
+        let refreshGeneration = environmentRefreshGeneration
         guard let paths else {
             modelAvailability = .invalid
             environmentError = "本地应用目录不可用。"
             return
         }
 
-        migrateLegacyModelData()
-        enrollmentSnapshotExists = enrollmentSnapshotURL.map { fileManager.isReadableFile(atPath: $0.path) } ?? false
+        guard let accountEmail else {
+            enrollmentSnapshotExists = false
+            modelAvailability = .missing
+            environmentError = nil
+            return
+        }
 
-        let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
+        let accountProfile: AccountProfilePaths
+        do {
+            accountProfile = try paths.accountProfile(for: accountEmail, fileManager: fileManager)
+            try migrateLegacyModelData(to: accountProfile)
+        } catch {
+            enrollmentSnapshotExists = false
+            modelAvailability = .invalid
+            environmentError = "无法准备当前账号的模型目录：\(error.localizedDescription)"
+            return
+        }
+        enrollmentSnapshotExists = fileManager.isReadableFile(atPath: accountProfile.enrollmentSnapshot.path)
+
+        let modelFiles = (try? fileManager.contentsOfDirectory(at: accountProfile.models, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "bin" } ?? []
         guard !modelFiles.isEmpty else {
             modelAvailability = .missing
@@ -331,7 +403,9 @@ final class IPADeskModel: ObservableObject {
 
         modelAvailability = .checking
         do {
-            let report = try await unfairPlay.doctor(modelDirectory: paths.models)
+            let report = try await unfairPlay.doctor(modelDirectory: accountProfile.models)
+            guard environmentRefreshGeneration == refreshGeneration,
+                  self.accountEmail == accountEmail else { return }
             if report.checks.modelValid, !report.models.isEmpty {
                 modelAvailability = .available(report.models.count)
                 environmentError = nil
@@ -340,6 +414,8 @@ final class IPADeskModel: ObservableObject {
                 environmentError = "本地模型存在，但检查未通过。请重新准备 enrollment。"
             }
         } catch {
+            guard environmentRefreshGeneration == refreshGeneration,
+                  self.accountEmail == accountEmail else { return }
             modelAvailability = .invalid
             environmentError = "无法检查本地模型：\(error.localizedDescription)"
         }
@@ -353,8 +429,8 @@ final class IPADeskModel: ObservableObject {
 
     func refreshEnrollment() async {
         await refreshEnvironment()
-        guard let snapshotURL = enrollmentSnapshotURL,
-              fileManager.isReadableFile(atPath: snapshotURL.path) else {
+        guard let profile = currentAccountProfilePaths,
+              fileManager.isReadableFile(atPath: profile.enrollmentSnapshot.path) else {
             enrollmentRefreshMessage = "尚未找到可读取的 enrollment。请先在终端运行上方命令，再刷新状态。"
             return
         }
@@ -403,17 +479,31 @@ final class IPADeskModel: ObservableObject {
         }
     }
 
-    private func migrateLegacyModelData() {
-        guard let paths, let source = legacyModelDirectory(), source.standardizedFileURL != paths.models.standardizedFileURL else {
-            return
-        }
-        guard let snapshotURL = enrollmentSnapshotURL else { return }
-        _ = try? LegacyModelMigrator.migrate(
-            from: source,
-            to: paths.models,
-            enrollmentSnapshot: snapshotURL,
+    private func migrateLegacyModelData(to accountProfile: AccountProfilePaths) throws {
+        guard let paths else { return }
+        let migrationMarker = paths.root.appendingPathComponent(".account-profile-migration-v1")
+        guard !fileManager.fileExists(atPath: migrationMarker.path) else { return }
+
+        _ = try LegacyModelMigrator.migrate(
+            from: paths.models,
+            to: accountProfile.models,
+            enrollmentSnapshot: accountProfile.enrollmentSnapshot,
+            additionalSnapshots: [paths.enrollmentSnapshot],
             fileManager: fileManager
         )
+
+        if let source = legacyModelDirectory(),
+           source.standardizedFileURL != paths.models.standardizedFileURL {
+            _ = try LegacyModelMigrator.migrate(
+                from: source,
+                to: accountProfile.models,
+                enrollmentSnapshot: accountProfile.enrollmentSnapshot,
+                fileManager: fileManager
+            )
+        }
+
+        try Data(accountProfile.identifier.utf8).write(to: migrationMarker, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: migrationMarker.path)
     }
 
     private func legacyModelDirectory() -> URL? {
@@ -448,6 +538,7 @@ final class IPADeskModel: ObservableObject {
     func startCrack() {
         guard let selectedApp else { return }
         guard jobTask == nil else { return }
+        guard let accountProfile = currentAccountProfilePaths else { return }
         if !hasUsableModel && !enrollmentSnapshotExists {
             showSetup()
             return
@@ -467,7 +558,7 @@ final class IPADeskModel: ObservableObject {
         removedMetadataFields = 0
         accountDataStripped = false
         jobTask = Task {
-            await runCrack(for: selectedApp)
+            await runCrack(for: selectedApp, accountProfile: accountProfile)
             jobTask = nil
             if jobState.stage == .completed { await refreshEnvironment() }
         }
@@ -483,7 +574,7 @@ final class IPADeskModel: ObservableObject {
         route = .detail
     }
 
-    private func runCrack(for app: AppListing) async {
+    private func runCrack(for app: AppListing, accountProfile: AccountProfilePaths) async {
         do {
             try Task.checkCancellation()
             guard let paths else { throw PathError.unavailable }
@@ -548,12 +639,12 @@ final class IPADeskModel: ObservableObject {
             }
 
             try advanceJob(to: .preparingModel, detail: "正在检查并准备 enrollment 模型…")
-            let modelFiles = (try? fileManager.contentsOfDirectory(at: paths.models, includingPropertiesForKeys: nil))?
+            let modelFiles = (try? fileManager.contentsOfDirectory(at: accountProfile.models, includingPropertiesForKeys: nil))?
                 .filter { $0.pathExtension == "bin" } ?? []
 
             var storedModelUsable = false
             if !modelFiles.isEmpty {
-                if let report = try? await unfairPlay.verify(ipa: ipaURL, modelDirectory: paths.models), report.success {
+                if let report = try? await unfairPlay.verify(ipa: ipaURL, modelDirectory: accountProfile.models), report.success {
                     storedModelUsable = true
                     plaintextVerified = report.plaintextVerified
                 }
@@ -561,7 +652,8 @@ final class IPADeskModel: ObservableObject {
             try Task.checkCancellation()
 
             if !storedModelUsable {
-                guard enrollmentSnapshotExists, let snapshotURL = enrollmentSnapshotURL else {
+                let snapshotURL = accountProfile.enrollmentSnapshot
+                guard fileManager.isReadableFile(atPath: snapshotURL.path) else {
                     try? advanceJob(to: .failed)
                     route = .setup
                     enrollmentRefreshMessage = "当前模型无法处理此 IPA。请按上方步骤导出 enrollment，再刷新状态。"
@@ -571,7 +663,7 @@ final class IPADeskModel: ObservableObject {
                 let setupResult = try await unfairPlay.setup(
                     enrollment: snapshotURL,
                     ipa: ipaURL,
-                    modelDirectory: paths.models
+                    modelDirectory: accountProfile.models
                 ) { [weak self] output in
                     self?.consumeProgress(output)
                 }
@@ -584,7 +676,7 @@ final class IPADeskModel: ObservableObject {
             }
 
             try advanceJob(to: .verifying, detail: "正在验证模型与目标 IPA…")
-            let verification = try await unfairPlay.verify(ipa: ipaURL, modelDirectory: paths.models)
+            let verification = try await unfairPlay.verify(ipa: ipaURL, modelDirectory: accountProfile.models)
             guard verification.success else { throw PipelineError.verificationFailed }
             plaintextVerified = verification.plaintextVerified
 
@@ -595,7 +687,7 @@ final class IPADeskModel: ObservableObject {
                 ipa: ipaURL,
                 output: stagedOutput,
                 report: report,
-                modelDirectory: paths.models
+                modelDirectory: accountProfile.models
             ) { [weak self] output in
                 self?.consumeProgress(output)
             }

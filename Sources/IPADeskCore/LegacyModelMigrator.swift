@@ -10,6 +10,7 @@ public enum LegacyModelMigrator {
         from sourceDirectory: URL,
         to modelsDirectory: URL,
         enrollmentSnapshot: URL,
+        additionalSnapshots: [URL] = [],
         fileManager: FileManager = .default
     ) throws -> LegacyModelMigrationResult {
         guard fileManager.fileExists(atPath: sourceDirectory.path) else {
@@ -39,9 +40,11 @@ public enum LegacyModelMigrator {
 
         var importedSnapshot = false
         if !fileManager.fileExists(atPath: enrollmentSnapshot.path) {
-            let snapshots = sourceFiles
-                .filter { $0.pathExtension == "snapshot" && isRegularFile($0) }
-                .sorted { modificationDate(of: $0) > modificationDate(of: $1) }
+            let snapshots = (
+                sourceFiles.filter { $0.pathExtension == "snapshot" && isRegularFile($0) }
+                    + additionalSnapshots.filter(isRegularFile)
+            )
+            .sorted { modificationDate(of: $0) > modificationDate(of: $1) }
 
             if let latestSnapshot = snapshots.first {
                 try fileManager.copyItem(at: latestSnapshot, to: enrollmentSnapshot)
