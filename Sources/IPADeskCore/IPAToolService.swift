@@ -51,6 +51,45 @@ public struct IPAToolService: Sendable {
     }
 
     @MainActor
+    public func storefrontIdentifier(for email: String) async throws -> String {
+        // ipatool's auth info omits StoreFront. Read its existing session without
+        // logging the keychain output, which also contains authentication data.
+        let result = try await CommandRunner().run(
+            executable: URL(fileURLWithPath: "/usr/bin/security"),
+            arguments: ["find-generic-password", "-s", "ipatool-auth.service", "-a", "account", "-w"]
+        )
+        guard result.succeeded, let data = result.output.data(using: .utf8) else {
+            throw AccountRegionError.unavailable
+        }
+        return try Self.decodeStorefrontIdentifier(from: data, matchingEmail: email)
+    }
+
+    static func decodeStorefrontIdentifier(from data: Data, matchingEmail email: String) throws -> String {
+        struct Session: Decodable {
+            let email: String
+            let storeFront: String?
+        }
+        guard let session = try? JSONDecoder().decode(Session.self, from: data) else {
+            throw AccountRegionError.unavailable
+        }
+        func normalized(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(with: Locale(identifier: "en_US_POSIX"))
+        }
+        guard !normalized(email).isEmpty, normalized(session.email) == normalized(email) else {
+            throw AccountRegionError.accountMismatch
+        }
+        let identifier = session.storeFront?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: CharacterSet(charactersIn: "-,")).first ?? ""
+        guard !identifier.isEmpty,
+              identifier.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(identifier), value > 0 else {
+            throw AccountRegionError.invalidStorefront
+        }
+        return String(value)
+    }
+
+    @MainActor
     public func logout() async throws {
         let result = try await CommandRunner().run(
             executable: locator.url(for: .ipatool),

@@ -85,10 +85,10 @@ private struct SearchSidebar: View {
                     ProgressView("正在搜索…")
                         .frame(maxWidth: .infinity, alignment: .center)
                         .listRowSeparator(.hidden)
-                } else if let error = model.searchError {
+                } else if let error = model.searchError ?? model.accountRegionError {
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("搜索失败").font(.headline)
+                            Text(model.accountRegionError == nil ? "搜索失败" : "账号地区不可用").font(.headline)
                             Text(error).font(.callout).foregroundStyle(.secondary)
                         }
                     } icon: {
@@ -145,7 +145,14 @@ private struct SearchSidebarHeader: View {
                     AppBrandIcon(size: 30)
                     Text("IPA Decryption").font(.headline)
                     Spacer()
-                    StorefrontMenu()
+                    Text(model.accountRegionName)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                        .help("账号商店地区；搜索和下载自动跟随当前 Apple Account")
+                        .accessibilityLabel("账号商店地区：\(model.accountRegionName)")
                 }
 
                 HStack(spacing: 8) {
@@ -220,38 +227,6 @@ struct AppBrandIcon: View {
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
             .accessibilityHidden(true)
-    }
-}
-
-private struct StorefrontMenu: View {
-    @EnvironmentObject private var model: IPADeskModel
-    private let storefronts = [("US", "us"), ("中国", "cn"), ("日本", "jp"), ("英国", "gb")]
-
-    var body: some View {
-        Menu {
-            ForEach(storefronts, id: \.1) { storefront in
-                Button {
-                    model.countryCode = storefront.1
-                    if !model.searchQuery.isEmpty { Task { await model.search() } }
-                } label: {
-                    if model.countryCode == storefront.1 {
-                        Label(storefront.0, systemImage: "checkmark")
-                    } else {
-                        Text(storefront.0)
-                    }
-                }
-            }
-        } label: {
-            Text(model.countryCode.uppercased())
-                .font(.caption.weight(.medium).monospaced())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("App Store 地区")
     }
 }
 

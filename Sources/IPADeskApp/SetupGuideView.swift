@@ -27,11 +27,13 @@ struct SetupGuideView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                InlineNotice(text: model.macAppStoreAccountReminder, style: .warning)
+
                 VStack(alignment: .leading, spacing: 14) {
                     SectionHeading(title: "环境检查", symbol: "checkmark.shield")
                     SetupStatusRow(
-                        title: "App Store 下载会话",
-                        detail: model.accountEmail ?? "需要用与 Mac App Store 相同的 Apple Account 登录",
+                        title: "本软件下载账号与地区",
+                        detail: "\(model.accountEmail ?? "未登录") · \(model.accountRegionName)",
                         state: model.isAuthenticated ? SetupRowState(kind: .ready) : SetupRowState(kind: .attention)
                     )
                     if model.hasEnrollmentSnapshot {
@@ -83,7 +85,7 @@ struct SetupGuideView: View {
                         .buttonStyle(.plain)
                     }
 
-                    Toggle("我已在当前 Mac 上下载并打开一款支持 Mac 的 App", isOn: $confirmedMacAppReady)
+                    Toggle("我已确认 Mac App Store 与本软件的账号、地区一致，并已下载和打开兼容 App", isOn: $confirmedMacAppReady)
                         .toggleStyle(.checkbox)
 
                     HStack {

@@ -21,6 +21,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     SectionHeading(title: "Apple Account", symbol: "person.crop.circle")
                     LabeledContent("当前账号", value: model.accountEmail ?? "")
+                    LabeledContent("商店地区", value: model.accountRegionName)
                 }
 
                 Divider()

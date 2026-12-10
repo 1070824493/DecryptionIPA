@@ -145,9 +145,9 @@ private enum UnFairPlayVerifyError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .commandFailed(let output) where UnfairPlayError.isSelectorMismatch(output):
-            "The current model selector does not match this IPA. Complete enrollment setup for this app and retry."
+            "当前模型与目标 IPA 的授权标识不匹配。请核对 Mac App Store 账号、商店地区及 enrollment。"
         case .commandFailed:
-            "This IPA could not be verified against the available enrollment model."
+            "此 IPA 未通过当前 enrollment 模型验证。请按页面提示核对账号与商店地区。"
         }
     }
 }

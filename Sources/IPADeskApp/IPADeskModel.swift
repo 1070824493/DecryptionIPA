@@ -69,7 +69,8 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var accountDataStripped = false
 
     @Published var searchQuery = ""
-    @Published var countryCode = "us"
+    @Published private(set) var countryCode: String?
+    @Published private(set) var accountRegionError: String?
     @Published var loginPrompt: LoginPrompt = .credentials
     @Published var loginTwoFactorCode = ""
     @Published var isLoggingIn = false
@@ -81,6 +82,9 @@ final class IPADeskModel: ObservableObject {
     private var jobTask: Task<Void, Never>?
     private var waitingForStoreReturn = false
     private var environmentRefreshGeneration = 0
+    private var accountRegionGeneration = 0
+    private var accountStorefrontIdentifier: String?
+    private var searchGeneration = 0
 
     var isAuthenticated: Bool {
         if case .signedIn = accountState { return true }
@@ -93,6 +97,14 @@ final class IPADeskModel: ObservableObject {
     }
 
     var selectedStoreURL: URL? { selectedApp?.storeURL }
+    var accountRegionName: String {
+        guard let countryCode else { return "地区未识别" }
+        return Locale(identifier: "zh_Hans_CN").localizedString(forRegionCode: countryCode.uppercased())
+            ?? countryCode.uppercased()
+    }
+    var macAppStoreAccountReminder: String {
+        "更换本软件账号不会自动切换 Mac App Store 账号。首次配置或重新导出 enrollment 前，请在 Mac App Store 中确认使用同一 Apple Account，并核对商店地区。若系统商店仍登录旧账号或地区不一致，可能导致下载授权失败、模型不匹配或解密失败。确认一致后，再安装并打开兼容 App，并导出 enrollment。"
+    }
     var isRunningJob: Bool { jobTask != nil && !jobState.stage.isTerminal }
     var canContinueSetup: Bool { enrollmentSnapshotExists || hasUsableModel }
     var hasStoredModel: Bool { hasUsableModel }
@@ -144,6 +156,7 @@ final class IPADeskModel: ObservableObject {
             }
         } catch {
             accountState = .signedOut
+            resetAccountRegion()
             loginError = "无法初始化本地工作目录：\(error.localizedDescription)"
         }
     }
@@ -201,6 +214,7 @@ final class IPADeskModel: ObservableObject {
         do {
             try await ipatool.logout()
             accountState = .signedOut
+            resetAccountRegion()
             accountActionError = nil
             searchResults = []
             selectedApp = nil
@@ -300,9 +314,10 @@ final class IPADeskModel: ObservableObject {
                 return
             }
             accountState = .signedIn(account.email)
+            resetAccountRegion()
             loginError = nil
-            await search()
             await refreshEnvironment()
+            await search()
         }
     }
 
@@ -311,8 +326,12 @@ final class IPADeskModel: ObservableObject {
             accountState = .signedOut
             return
         }
+        searchGeneration += 1
+        let generation = searchGeneration
+        let email = accountEmail
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
+            isSearching = false
             searchResults = []
             searchError = nil
             return
@@ -320,19 +339,33 @@ final class IPADeskModel: ObservableObject {
 
         isSearching = true
         searchError = nil
-        defer { isSearching = false }
+        defer { if searchGeneration == generation { isSearching = false } }
+        await refreshAccountRegion()
+        guard searchGeneration == generation, accountEmail == email else { return }
+        guard let countryCode else {
+            searchResults = []
+            searchError = accountRegionError
+            return
+        }
         do {
-            searchResults = try await searchService.search(query, country: countryCode)
+            let results = try await searchService.search(query, country: countryCode)
+            guard searchGeneration == generation, accountEmail == email,
+                  self.countryCode == countryCode else { return }
+            searchResults = results
             if let selectedApp, !searchResults.contains(where: { $0.id == selectedApp.id }) {
                 self.selectedApp = nil
             }
         } catch {
+            guard searchGeneration == generation, accountEmail == email,
+                  self.countryCode == countryCode else { return }
             searchResults = []
             searchError = "App Store 搜索失败：\(error.localizedDescription)"
         }
     }
 
     func clearSearch() {
+        searchGeneration += 1
+        isSearching = false
         searchQuery = ""
         searchResults = []
         searchError = nil
@@ -347,15 +380,59 @@ final class IPADeskModel: ObservableObject {
     }
 
     func select(_ app: AppListing) async {
+        guard let countryCode, let email = accountEmail else { return }
         selectedApp = app
         storeDownloadIssue = nil
         route = .detail
         isLoadingDetails = true
-        defer { isLoadingDetails = false }
+        defer { if selectedApp?.id == app.id { isLoadingDetails = false } }
         do {
-            selectedApp = try await searchService.lookup(appID: app.id, country: countryCode) ?? app
+            let details = try await searchService.lookup(appID: app.id, country: countryCode)
+            guard accountEmail == email, self.countryCode == countryCode,
+                  selectedApp?.id == app.id else { return }
+            selectedApp = details ?? app
         } catch {
+            guard accountEmail == email, self.countryCode == countryCode,
+                  selectedApp?.id == app.id else { return }
             selectedApp = app
+        }
+    }
+
+    private func resetAccountRegion() {
+        accountRegionGeneration += 1
+        searchGeneration += 1
+        isSearching = false
+        countryCode = nil
+        accountStorefrontIdentifier = nil
+        accountRegionError = nil
+    }
+
+    private func refreshAccountRegion() async {
+        guard let email = accountEmail else { return }
+        accountRegionGeneration += 1
+        let generation = accountRegionGeneration
+        do {
+            let identifier = try await ipatool.storefrontIdentifier(for: email)
+            guard accountRegionGeneration == generation, accountEmail == email else { return }
+            if accountStorefrontIdentifier == identifier, countryCode != nil { return }
+            let country = try await searchService.countryCode(forStorefrontIdentifier: identifier)
+            guard accountRegionGeneration == generation, accountEmail == email else { return }
+            if countryCode != country {
+                searchResults = []
+                selectedApp = nil
+                isLoadingDetails = false
+            }
+            accountStorefrontIdentifier = identifier
+            countryCode = country
+            accountRegionError = nil
+        } catch {
+            guard accountRegionGeneration == generation, accountEmail == email else { return }
+            countryCode = nil
+            accountStorefrontIdentifier = nil
+            searchResults = []
+            selectedApp = nil
+            isLoadingDetails = false
+            accountRegionError = error.localizedDescription
         }
     }
 
@@ -380,6 +457,10 @@ final class IPADeskModel: ObservableObject {
             environmentError = nil
             return
         }
+
+        await refreshAccountRegion()
+        guard environmentRefreshGeneration == refreshGeneration,
+              self.accountEmail == accountEmail else { return }
 
         let accountProfile: AccountProfilePaths
         do {
@@ -449,6 +530,10 @@ final class IPADeskModel: ObservableObject {
     }
 
     func openCompatibleAppStoreSearch() {
+        guard let countryCode else {
+            openNativeAppStore()
+            return
+        }
         var components = URLComponents(string: "https://apps.apple.com/\(countryCode)/search")!
         components.queryItems = [URLQueryItem(name: "term", value: "iPhone iPad apps")]
         guard let webURL = components.url else { return }
@@ -536,6 +621,10 @@ final class IPADeskModel: ObservableObject {
     }
 
     func startCrack() {
+        guard countryCode != nil else {
+            searchError = accountRegionError ?? "请先刷新当前账号的商店地区。"
+            return
+        }
         guard let selectedApp else { return }
         guard jobTask == nil else { return }
         guard let accountProfile = currentAccountProfilePaths else { return }
@@ -577,6 +666,13 @@ final class IPADeskModel: ObservableObject {
     private func runCrack(for app: AppListing, accountProfile: AccountProfilePaths) async {
         do {
             try Task.checkCancellation()
+            guard let email = accountEmail, let expectedStorefront = accountStorefrontIdentifier else {
+                throw PipelineError.accountRegionChanged
+            }
+            let currentStorefront = try await ipatool.storefrontIdentifier(for: email)
+            guard currentStorefront == expectedStorefront else {
+                throw PipelineError.accountRegionChanged
+            }
             guard let paths else { throw PathError.unavailable }
             let jobDirectory = paths.jobs.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fileManager.createDirectory(at: jobDirectory, withIntermediateDirectories: true,
@@ -797,14 +893,15 @@ final class IPADeskModel: ObservableObject {
         case invalidDecryptionReport
         case selectorMismatch
         case accountExpired
+        case accountRegionChanged
         case invalidStageTransition
 
         var errorDescription: String? {
             switch self {
             case .modelSetupFailed:
-                "模型生成失败。请确认原生 App Store 使用同一账号，并已安装并打开一款兼容 App。"
+                "模型生成失败。可能尚未同步切换 Mac App Store 账号，或当前 enrollment 缺少对应授权；请按页面提示核对。"
             case .verificationFailed:
-                "此 IPA 与当前 enrollment 模型不匹配，或无法完整验证。"
+                "此 IPA 与当前 enrollment 模型不匹配，或无法完整验证。请按页面提示核对本软件与 Mac App Store 的账号及商店地区。"
             case .decryptionFailed:
                 "解密没有生成有效 IPA。"
             case .outputStillEncrypted:
@@ -812,9 +909,11 @@ final class IPADeskModel: ObservableObject {
             case .invalidDecryptionReport:
                 "解密报告缺失或格式无效，已阻止发布 IPA。"
             case .selectorMismatch:
-                "Enrollment selector 与目标 IPA 不匹配。请使用同一 Apple Account 在 Mac App Store 安装并打开一款兼容 App，再刷新 enrollment。"
+                "Enrollment 与目标 IPA 的授权标识不匹配。请核对 Mac App Store 是否与本软件使用同一账号和商店地区，并重新准备 enrollment。"
             case .accountExpired:
                 "App Store 登录已失效。"
+            case .accountRegionChanged:
+                "账号的商店地区已变化，请刷新后重新搜索 App。"
             case .invalidStageTransition:
                 "任务状态异常，请重新开始。"
             }

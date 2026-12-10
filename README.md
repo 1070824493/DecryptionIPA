@@ -25,6 +25,7 @@
 
 1. 使用与 IPA Decryption 应用内登录相同的 Apple Account 登录 Mac App Store，然后安装并打开一款可在此 Mac 运行的 iPhone 或 iPad App。该 App 无需与待处理的 App 相同。
 2. 启动 IPA Decryption 并登录 Apple Account。
+   搜索和下载会自动使用登录账号的商店地区；界面显示账号地区，不支持手动切换国家。无法识别地区时会提示错误，避免混用其他地区的应用。
 3. 按界面中的设置步骤导出 enrollment。快照和解密模型会按应用内登录的 Apple Account 分开保存在当前 Mac 用户的应用支持目录中。
 4. 搜索或选择需要处理的 App，下载目标 IPA 并开始验证与解密。目标 IPA 需要与 enrollment 模型匹配。
 5. 切换 Apple Account 后，应用会自动加载该账号自己的 enrollment 和模型。完成砸壳后检查解密报告，并在输出目录中使用生成的 IPA。

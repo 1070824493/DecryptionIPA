@@ -55,7 +55,8 @@ struct CrackProgressView: View {
 
             if let error = model.jobError {
                 InlineNotice(text: error, style: .warning)
-                Button("返回并检查环境") { model.showSetup() }
+                InlineNotice(text: "可能的账号或地区问题：\n\(model.macAppStoreAccountReminder)", style: .info)
+                Button("检查账号与 enrollment") { model.showSetup() }
                     .buttonStyle(.bordered)
             }
 
