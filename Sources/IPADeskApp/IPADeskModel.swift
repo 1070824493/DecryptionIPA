@@ -12,9 +12,13 @@ enum AccountState: Equatable {
 
 enum LoginPrompt: Equatable {
     case credentials
+    case checkingCompatibility
+    case checkingNetwork(StoreLoginNetwork.Step)
     case waitingForPassword
     case twoFactor
     case authenticating
+    case verifyingCode
+    case readingSession
 }
 
 enum WorkspaceRoute: Equatable {
@@ -46,6 +50,9 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var isLoadingDetails = false
     @Published private(set) var searchError: String?
     @Published private(set) var loginError: String?
+    @Published private(set) var networkCheckResult: String?
+    @Published private(set) var loginDiagnostics: String?
+    @Published private(set) var didCopyLoginDiagnostics = false
     @Published private(set) var accountActionError: String?
     @Published private(set) var settingsActionError: String?
     @Published private(set) var isLoggingOut = false
@@ -71,10 +78,16 @@ final class IPADeskModel: ObservableObject {
     @Published var searchQuery = ""
     @Published private(set) var countryCode: String?
     @Published private(set) var accountRegionError: String?
-    @Published var loginPrompt: LoginPrompt = .credentials
+    @Published private(set) var loginPrompt: LoginPrompt = .credentials {
+        didSet { updateLoginTimeout() }
+    }
     @Published var loginTwoFactorCode = ""
-    @Published var isLoggingIn = false
+    var isLoggingIn: Bool { loginPrompt != .credentials }
 
+    private var loginTimeout: Task<Void, Never>?
+    private var compatibility: LoginCompatibility?
+    private var networkStatus: String?
+    private var loginTask: Task<Void, Never>?
     private var loginSession: InteractiveCommandSession?
     private var pendingPassword = ""
     private var loginOutputBuffer = ""
@@ -166,43 +179,129 @@ final class IPADeskModel: ObservableObject {
             loginError = "请输入 Apple Account 和密码。"
             return
         }
-        guard !isLoggingIn else { return }
-
-        do {
+        checkLoginNetwork { [self] in
+            loginPrompt = .waitingForPassword
             let session = try ipatool.beginLogin(email: email.trimmingCharacters(in: .whitespacesAndNewlines))
             loginSession = session
             pendingPassword = password
-            loginOutputBuffer = ""
-            loginError = nil
-            loginPrompt = .waitingForPassword
-            isLoggingIn = true
             session.onOutput = { [weak self] output in self?.receiveLoginOutput(output) }
             session.onTermination = { [weak self] status in self?.finishLogin(status: status) }
             try session.start()
-        } catch {
-            isLoggingIn = false
-            pendingPassword = ""
-            loginError = "无法启动安全登录流程：\(error.localizedDescription)"
         }
     }
 
+    // 手动检查和登录使用同一流程。每次登录都重新检查，以适应热点或代理切换。
+    func checkLoginNetwork(then startLogin: (() throws -> Void)? = nil) {
+        guard !isLoggingIn else { return }
+        loginError = nil
+        loginDiagnostics = nil
+        didCopyLoginDiagnostics = false
+        compatibility = nil
+        networkStatus = nil
+        networkCheckResult = nil
+        loginPrompt = .checkingCompatibility
+        loginTask = Task {
+            do {
+                let local = try await ipatool.checkCompatibility()
+                try Task.checkCancellation()
+                compatibility = local
+                let result = try await StoreLoginNetwork.check { loginPrompt = .checkingNetwork($0) }
+                try Task.checkCancellation()
+                networkStatus = result
+                if let startLogin {
+                    try startLogin()
+                } else {
+                    networkCheckResult = "ipatool \(local.version) · 本机检查完成\n" + result
+                    loginError = local.warning
+                    loginPrompt = .credentials
+                    recordLoginDiagnostics()
+                }
+                loginTask = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                let reason = IPAToolService.safeLoginError(error)
+                switch loginPrompt {
+                case .checkingCompatibility: loginError = "检查本机 ipatool 失败。\(reason)"
+                case .checkingNetwork: loginError = reason
+                default: loginError = "启动 ipatool 失败。\(reason)"
+                }
+                resetLogin()
+            }
+        }
+    }
+
+    // 网络请求和会话查询自带超时。等待用户输入验证码时不计时。
+    private func updateLoginTimeout() {
+        loginTimeout?.cancel()
+        loginTimeout = nil
+        let seconds: Int
+        let step: String
+        switch loginPrompt {
+        case .checkingCompatibility: (seconds, step) = (20, "检查本机环境")
+        case .waitingForPassword: (seconds, step) = (30, "等待 ipatool 密码提示")
+        case .authenticating: (seconds, step) = (300, "Apple 账号认证")
+        case .verifyingCode: (seconds, step) = (180, "双重认证")
+        default: return
+        }
+        loginTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            loginError = "\(step)超时（\(seconds) 秒），已停止本次登录。请检查系统授权提示和网络后重试。"
+            resetLogin()
+        }
+    }
+
+    // 这里只汇总已筛选的提示，不复制终端内容、用户名、代理地址或钥匙串条目。
+    private func recordLoginDiagnostics() {
+        loginDiagnostics = [
+            "IPA Decryption 登录诊断", LoginCompatibility.systemSummary,
+            compatibility?.summary ?? "ipatool 版本未获取",
+            networkStatus ?? StoreLoginNetwork.proxySummary,
+            loginError
+        ].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    func copyLoginDiagnostics() {
+        guard let loginDiagnostics else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        didCopyLoginDiagnostics = pasteboard.setString(loginDiagnostics, forType: .string)
+    }
+
     func submitTwoFactorCode() {
-        guard loginPrompt == .twoFactor, !loginTwoFactorCode.isEmpty else { return }
+        guard loginPrompt == .twoFactor, let loginSession else { return }
+        let code = loginTwoFactorCode.filter { !$0.isWhitespace }
+        guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            loginError = "验证码格式错误。请输入 Apple 发送的六位数字。"
+            return
+        }
         do {
-            try loginSession?.send(loginTwoFactorCode)
+            try loginSession.send(code)
+            loginError = nil
             loginTwoFactorCode = ""
-            loginPrompt = .authenticating
+            loginPrompt = .verifyingCode
         } catch {
-            loginError = "无法提交验证码。请重试登录。"
+            loginError = "提交验证码失败，无法写入 ipatool 登录会话。请重新登录。"
+            resetLogin()
         }
     }
 
     func cancelLogin() {
+        loginError = nil
+        resetLogin()
+    }
+
+    private func resetLogin() {
+        if loginError != nil { recordLoginDiagnostics() }
+        loginTask?.cancel()
+        loginTask = nil
+        loginSession?.onOutput = nil
+        loginSession?.onTermination = nil
         loginSession?.cancel()
+        loginOutputBuffer = ""
         loginSession = nil
         pendingPassword = ""
         loginTwoFactorCode = ""
-        isLoggingIn = false
         loginPrompt = .credentials
     }
 
@@ -284,35 +383,60 @@ final class IPADeskModel: ObservableObject {
         let normalized = chunk.replacingOccurrences(of: "\r", with: "").lowercased()
         loginOutputBuffer = String((loginOutputBuffer + normalized).suffix(1024))
 
-        if loginOutputBuffer.contains("enter password:") || loginOutputBuffer.contains("enter password") {
+        guard let request = LoginInputRequest.detect(in: loginOutputBuffer) else { return }
+        loginOutputBuffer = ""
+        switch request {
+        case .unlockStorage:
+            // 文件存储的解锁口令与 Apple 密码不同，绝不把 Apple 密码发给该提示。
+            loginError = LoginInputRequest.unlockMessage
+            resetLogin()
+        case .password:
+            guard loginPrompt == .waitingForPassword, let loginSession else {
+                loginError = "ipatool 重复请求密码，已停止本次登录。"
+                resetLogin()
+                return
+            }
             let password = pendingPassword
             pendingPassword = ""
             do {
-                try loginSession?.send(password)
+                try loginSession.send(password)
                 loginPrompt = .authenticating
             } catch {
-                loginError = "无法提交密码。请重试登录。"
-                cancelLogin()
+                loginError = "提交密码失败，无法写入 ipatool 登录会话。请重新登录。"
+                resetLogin()
             }
-            loginOutputBuffer = ""
-        } else if loginOutputBuffer.contains("enter 2fa code") || loginOutputBuffer.contains("enter auth code") {
+        case .verificationCode, .retryCode:
+            loginTwoFactorCode = ""
+            loginError = request == .retryCode ? "验证码未通过，请输入最新的六位验证码。" : nil
             loginPrompt = .twoFactor
-            loginOutputBuffer = ""
         }
     }
 
     private func finishLogin(status: Int32) {
-        loginSession = nil
-        pendingPassword = ""
-        isLoggingIn = false
-        loginPrompt = .credentials
+        if status != 0 {
+            loginError = IPAToolService.loginFailure(
+                output: loginOutputBuffer, status: status,
+                verifyingCode: loginPrompt == .verifyingCode, waitingForPassword: loginPrompt == .waitingForPassword
+            )
+            resetLogin()
+            return
+        }
 
-        Task {
-            guard status == 0, let account = await ipatool.accountInfo() else {
-                accountState = .signedOut
-                loginError = "登录未完成。请确认账号、密码和双重认证验证码后重试。"
+        resetLogin()
+        loginPrompt = .readingSession
+        loginTask = Task {
+            let account: StoreAccount
+            do {
+                account = try await ipatool.readAccount()
+                try Task.checkCancellation()
+            } catch {
+                guard !Task.isCancelled else { return }
+                loginError = "登录后读取本机会话失败。\(IPAToolService.safeLoginError(error))"
+                resetLogin()
                 return
             }
+            loginTask = nil
+            loginPrompt = .credentials
             accountState = .signedIn(account.email)
             resetAccountRegion()
             loginError = nil

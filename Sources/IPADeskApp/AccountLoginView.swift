@@ -22,7 +22,11 @@ struct AccountLoginView: View {
 
                 if model.loginPrompt == .twoFactor {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("双重认证").font(.headline)
+                        HStack {
+                            Text("双重认证").font(.headline)
+                            Spacer()
+                            Button("取消") { model.cancelLogin() }.buttonStyle(.borderless)
+                        }
                         TextField("输入 Apple 发送的验证码", text: $model.loginTwoFactorCode)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { model.submitTwoFactorCode() }
@@ -41,13 +45,12 @@ struct AccountLoginView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
-                            Text(model.loginPrompt == .waitingForPassword ? "正在安全提交登录信息…" : "正在连接 App Store…")
-                                .foregroundStyle(.secondary)
+                            Text(progressTitle).foregroundStyle(.secondary)
                             Spacer()
                             Button("取消") { model.cancelLogin() }
                                 .buttonStyle(.borderless)
                         }
-                        Text("首次登录可能需要较长时间，请保持此窗口打开并耐心等待。")
+                        Text(progressHint)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -70,13 +73,32 @@ struct AccountLoginView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                    HStack {
+                        Button { model.checkLoginNetwork() } label: {
+                            Label("检查环境与网络", systemImage: "network")
+                        }
+                        Spacer()
+                        if model.loginDiagnostics != nil {
+                            Button { model.copyLoginDiagnostics() } label: {
+                                Label(model.didCopyLoginDiagnostics ? "已复制" : "复制脱敏诊断",
+                                      systemImage: model.didCopyLoginDiagnostics ? "checkmark" : "doc.on.doc")
+                            }
+                            .help("包含系统、芯片、工具版本、代理类型和检查结果，不含账号或凭据。")
+                        }
+                    }
+                    .buttonStyle(.link)
                     Text("密码通过交互式 PTY 交给 ipatool，不会放进进程参数或日志；登录会话保存在本机 Keychain。")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let error = model.loginError { InlineNotice(text: error, style: .warning) }
+                if let error = model.loginError {
+                    InlineNotice(text: error, style: .warning).textSelection(.enabled)
+                }
+                if let result = model.networkCheckResult {
+                    InlineNotice(text: result, style: .success).textSelection(.enabled)
+                }
             }
             .padding(24)
             .frame(width: 390)
@@ -85,6 +107,25 @@ struct AccountLoginView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var progressTitle: String {
+        switch model.loginPrompt {
+        case .checkingCompatibility: "正在检查 ipatool 和本机环境…"
+        case .checkingNetwork(let step): "正在\(step.rawValue)…"
+        case .waitingForPassword: "正在等待 ipatool 读取密码…"
+        case .verifyingCode: "正在验证双重认证码…"
+        case .readingSession: "正在读取本机登录会话…"
+        default: "正在验证 Apple 账号…"
+        }
+    }
+
+    private var progressHint: String {
+        switch model.loginPrompt {
+        case .checkingCompatibility, .checkingNetwork: "检查期间不会提交账号和密码。"
+        case .readingSession: "如系统提示，请允许 ipatool 访问钥匙串。"
+        default: "首次登录可能需要几分钟，请保持此窗口打开。"
+        }
     }
 
     private func signIn() {

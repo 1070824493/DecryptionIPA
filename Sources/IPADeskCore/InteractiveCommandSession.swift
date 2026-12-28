@@ -37,16 +37,21 @@ public final class InteractiveCommandSession {
     public func start() throws {
         guard !started else { return }
         started = true
-        master.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            let text = String(decoding: data, as: UTF8.self)
-            Task { @MainActor [weak self] in self?.onOutput?(text) }
-        }
-        process.terminationHandler = { [weak self] process in
-            Task { @MainActor [weak self] in self?.onTermination?(process.terminationStatus) }
-        }
         try process.run()
+        // 父进程不再持有从端。按顺序交付 PTY 输出和退出事件，避免漏掉退出前的最后一行错误。
+        try? slave.close()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, master, process] in
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = read(master.fileDescriptor, &buffer, buffer.count)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { break }
+                let text = String(decoding: buffer.prefix(count), as: UTF8.self)
+                DispatchQueue.main.async { [weak self] in self?.onOutput?(text) }
+            }
+            process.waitUntilExit()
+            DispatchQueue.main.async { [weak self] in self?.onTermination?(process.terminationStatus) }
+        }
     }
 
     public func send(_ value: String) throws {
@@ -56,7 +61,6 @@ public final class InteractiveCommandSession {
 
     public func cancel() {
         if process.isRunning { process.terminate() }
-        master.readabilityHandler = nil
     }
 }
 

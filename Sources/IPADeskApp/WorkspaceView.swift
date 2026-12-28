@@ -307,6 +307,13 @@ private struct AppDetailView: View {
                         }
                     }
 
+                    if AppStoreDownloadPolicy.shouldAutomaticallyAcquireLicense(price: app.price) {
+                        Text("若尚未获取此免费 App，继续后 ipatool 会尝试获取，并可能自动接受更新的 App Store 条款。如需先查看条款，请在 App Store 中手动获取。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Divider()
 
                     VStack(alignment: .leading, spacing: 9) {

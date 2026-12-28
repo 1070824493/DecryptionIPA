@@ -27,27 +27,50 @@ public struct IPAToolService: Sendable {
     }
 
     private static let purchasePageSize = 100
+    static let keychainService = "ipatool-auth.service"
     private let locator: ToolLocator
 
     public init(locator: ToolLocator = ToolLocator()) {
         self.locator = locator
     }
 
+    // 启动时的 auth info 也必须有截止时间，且不得等待终端输入。
+    private func loginCommand(_ arguments: [String], seconds: Int) async throws -> CommandResult {
+        let executable = try locator.url(for: .ipatool)
+        return try await withThrowingTaskGroup(of: CommandResult.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try await CommandRunner().run(executable: executable, arguments: arguments)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw StoreLoginError.localTimeout(seconds)
+            }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
+    public func checkCompatibility() async throws -> LoginCompatibility {
+        let result = try await loginCommand(["--version"], seconds: 10)
+        let version = try LoginCompatibility.parseVersion(result)
+        return LoginCompatibility.inspect(version: version)
+    }
+
     @MainActor
     public func accountInfo() async -> StoreAccount? {
-        do {
-            let result = try await CommandRunner().run(
-                executable: locator.url(for: .ipatool),
-                arguments: ["auth", "info", "--format", "json"]
-            )
-            guard result.succeeded,
-                  let data = result.output.data(using: .utf8),
-                  let account = try? JSONDecoder().decode(StoreAccount.self, from: data),
-                  account.success else { return nil }
-            return account
-        } catch {
-            return nil
+        try? await readAccount()
+    }
+
+    @MainActor
+    public func readAccount() async throws -> StoreAccount {
+        let result = try await loginCommand(["--non-interactive", "auth", "info", "--format", "json"], seconds: 30)
+        guard result.succeeded else {
+            throw StoreLoginError.classify(result.output.lowercased(), verifyingCode: false)
         }
+        guard let account = try? JSONDecoder().decode(StoreAccount.self, from: Data(result.output.utf8)),
+              account.success else { throw StoreLoginError.invalidSession }
+        return account
     }
 
     @MainActor
@@ -56,7 +79,7 @@ public struct IPAToolService: Sendable {
         // logging the keychain output, which also contains authentication data.
         let result = try await CommandRunner().run(
             executable: URL(fileURLWithPath: "/usr/bin/security"),
-            arguments: ["find-generic-password", "-s", "ipatool-auth.service", "-a", "account", "-w"]
+            arguments: ["find-generic-password", "-s", Self.keychainService, "-a", "account", "-w"]
         )
         guard result.succeeded, let data = result.output.data(using: .utf8) else {
             throw AccountRegionError.unavailable
