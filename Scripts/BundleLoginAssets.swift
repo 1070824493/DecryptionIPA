@@ -1,15 +1,20 @@
 import Foundation
 
-/// 内部构建专用。仅接受当前 ipatool 版本固定的通用文件，不打包任何账号或设备数据。
+/// 仅接受当前 ipatool 版本固定的通用文件，不打包任何账号或设备数据。
 @main
 struct BundleLoginAssets {
     static func main() throws {
         let arguments = CommandLine.arguments
         guard arguments.count == 4, arguments[1] == "ipatool version \(LoginAsset.toolVersion)" else {
-            print("Internal login assets require ipatool \(LoginAsset.toolVersion).")
+            print("Full builds require ipatool \(LoginAsset.toolVersion).")
             exit(1)
         }
-        let source = URL(fileURLWithPath: arguments[2]).appendingPathComponent(LoginAsset.cacheDirectory)
+        let source: URL
+        if let assets = ProcessInfo.processInfo.environment["IPADESK_LOGIN_ASSETS"], !assets.isEmpty {
+            source = URL(fileURLWithPath: assets)
+        } else {
+            source = URL(fileURLWithPath: arguments[2]).appendingPathComponent(LoginAsset.cacheDirectory)
+        }
         let destination = URL(fileURLWithPath: arguments[3]).appendingPathComponent(LoginAsset.bundleDirectory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         for asset in LoginAsset.apple {

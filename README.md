@@ -36,9 +36,7 @@
 
 应用内置 [Unicorn 2.1.4](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的 macOS arm64 运行库。首次检查或登录前，应用会校验并从本地安装运行库，缓存损坏时会自动修复，无需访问 Python 软件包服务器。原始运行库来自 [PyPI 官方发行包](https://pypi.org/project/unicorn/2.1.4/#files)，对应源码、作者名单和 GPLv2 许可随附在应用的 `Contents/Resources/Tools/Unicorn` 目录中。
 
-标准版不含 macOS 固件中的 Apple 组件。如果「检查环境与网络」提示 Apple 认证资源未齐，首次登录仍需从 Apple 下载。看到「分段读取 Apple 固件失败」时，请检查网络或代理能否访问 `updates.cdn-apple.com` 并支持 HTTP 分段请求。
-
-内部版额外内置 7 个通用静态文件。首次检查或登录时会从 App 安装缺失的缓存，并按 ipatool 2.8.3 指定的大小和 SHA-256 校验。看到「Apple 认证资源已校验（7/7）」即表示该组文件已在本机准备好。两种版本都需要联网获取当前登录配置、完成设备认证和账号验证。
+GitHub Release 默认提供完整版，额外内置 7 个通用静态文件。首次检查或登录时会从 App 安装缺失的缓存，并按 ipatool 2.8.3 指定的大小和 SHA-256 校验。看到「Apple 认证资源已校验（7/7）」即表示该组文件已在本机准备好，无需为此分段下载 macOS 固件。获取当前登录配置、设备认证和账号验证仍需联网。
 
 在登录页点「检查环境与网络」，无需输入账号或密码。应用会检查 ipatool 能否运行、状态目录权限、硬件网络接口和钥匙串条目，再读取 Apple 登录配置并检查认证服务器是否可达。钥匙串检查不读取密码，也无法保证后续写入成功。硬件网络接口检查只判断有无候选接口，实际设备识别由 ipatool 完成。
 
@@ -64,15 +62,15 @@ Scripts/run-dev.sh
 swift test
 ```
 
-本地生成未使用 Developer ID 签名的 DMG：
+生成与 GitHub Actions 相同的完整版 DMG：
 
 ```bash
-Scripts/build-dmg.sh
+Scripts/build-full-dmg.sh
 ```
 
-构建结果写入 `dist/IPA-Decryption-arm64.dmg`。将其挂载后，DMG 中包含应用和本安装说明。
+输出为 `dist/IPA-Decryption-arm64.dmg`。构建脚本从 [固定版本的完整版镜像](https://github.com/1070824493/DecryptionIPA/releases/download/build-17787e097d1a/IPA-Decryption-full-arm64.dmg) 获取静态文件，先验证镜像的 SHA-256，再逐项校验并打包。请保留该 Release 附件。更新资源时需同步更新构建脚本中的地址、摘要和对应的 ipatool 文件清单。若资源缺失或成品校验失败，自动发布会停止。
 
-仅在本机生成内部测试包，可运行 `IPADESK_INTERNAL=1 Scripts/build-dmg.sh`。构建机需要已缓存且通过校验的 7 个通用文件，缺失或不匹配时构建会停止。输出为 `dist/IPA-Decryption-internal-arm64.dmg`，不包含账号、Cookie、钥匙串、设备身份或 enrollment。GitHub Actions 默认构建标准版。
+本地已有 7 个完整缓存文件时，仍可用 `IPADESK_INTERNAL=1 Scripts/build-dmg.sh` 离线打包为 `dist/IPA-Decryption-internal-arm64.dmg`。仅运行 `Scripts/build-dmg.sh` 可生成不含这组文件的精简版，首次登录可能需要下载。打包不会收集账号、Cookie、钥匙串、设备身份或 enrollment。
 
 ## 隐私
 

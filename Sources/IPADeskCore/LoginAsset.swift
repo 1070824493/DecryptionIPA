@@ -12,7 +12,7 @@ struct LoginAsset {
                                   digest: "7207c8e3d7a63118fb0bca73e01816797fd51b1d8a39a4cbc7abfd562ee59c85")
     static let unicornDirectory = "unicorn/2.1.4/\(unicorn.digest)"
 
-    // internal/sap/assets/assets.go 中的 requiredFiles。仅供内部构建使用。
+    // internal/sap/assets/assets.go 中的 requiredFiles。完整版构建和运行时共用。
     static let bundleDirectory = "LoginAssets"
     static let cacheDirectory = "sap/apple-assets-macos-27-26A434-arm64-v5"
     static let apple: [LoginAsset] = [

@@ -10,7 +10,7 @@ enum StoreLoginError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .assetIntegrity(let name): "内置认证资源 \(name) 缺失或校验失败，请重新安装完整的内部版。"
+        case .assetIntegrity(let name): "内置认证资源 \(name) 缺失或校验失败，请重新安装完整版。"
         case .assetCache(let name): "无法写入或校验认证资源 \(name)，请检查缓存目录权限和磁盘空间。"
         case .runtimeIntegrity: "内置 Unicorn 运行库缺失或校验失败，请重新安装完整的应用。"
         case .runtimeCache: "无法写入或校验 ipatool 运行库缓存，请检查缓存目录权限和磁盘空间。"
