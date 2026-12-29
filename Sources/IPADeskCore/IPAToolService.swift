@@ -54,7 +54,9 @@ public struct IPAToolService: Sendable {
     public func checkCompatibility() async throws -> LoginCompatibility {
         let result = try await loginCommand(["--version"], seconds: 10)
         let version = try LoginCompatibility.parseVersion(result)
-        return LoginCompatibility.inspect(version: version)
+        let tools = try locator.url(for: .ipatool).deletingLastPathComponent()
+        let dependencies = try LoginDependencies.prepare(version: version, tools: tools)
+        return LoginCompatibility.inspect(version: version, dependencies: dependencies)
     }
 
     @MainActor

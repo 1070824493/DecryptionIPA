@@ -5,7 +5,11 @@ project_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project_root"
 
 mkdir -p dist
-dmg="${OUTPUT_DMG:-$project_root/dist/IPA-Decryption-arm64.dmg}"
+suffix=""
+if [[ "${IPADESK_INTERNAL:-0}" == "1" ]]; then
+    suffix="-internal"
+fi
+dmg="${OUTPUT_DMG:-$project_root/dist/IPA-Decryption$suffix-arm64.dmg}"
 if [[ -e "$dmg" ]]; then
 	printf 'Output already exists: %s\nSet OUTPUT_DMG to a new path to avoid replacing it.\n' "$dmg" >&2
 	exit 1

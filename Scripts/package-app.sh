@@ -25,6 +25,17 @@ mkdir -p "$app/Contents/MacOS" \
 
 cp "$bin_path/IPADesk" "$app/Contents/MacOS/IPADesk"
 cp .tools/bin/ipatool .tools/bin/unfairplay "$app/Contents/Resources/Tools/"
+# 保留上游 dylib 的原始签名和内容。ipatool 会校验文件的 SHA-256。
+mkdir -p "$app/Contents/Resources/Tools/Unicorn"
+cp .tools/bin/Unicorn/{libunicorn.2.dylib,COPYING,AUTHORS.TXT,unicorn-2.1.4-source.tar.gz} \
+    "$app/Contents/Resources/Tools/Unicorn/"
+if [[ "${IPADESK_INTERNAL:-0}" == "1" ]]; then
+    helper_dir=$(mktemp -d)
+    trap 'rm -rf "$helper_dir"' EXIT
+    xcrun swiftc Sources/IPADeskCore/LoginAsset.swift Scripts/BundleLoginAssets.swift -o "$helper_dir/bundle-assets"
+    "$helper_dir/bundle-assets" "$(.tools/bin/ipatool --version)" \
+        "$HOME/Library/Caches/ipatool" "$app/Contents/Resources/Tools"
+fi
 cp Resources/AppInfo.plist "$app/Contents/Info.plist"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 chmod 755 "$app/Contents/MacOS/IPADesk" \

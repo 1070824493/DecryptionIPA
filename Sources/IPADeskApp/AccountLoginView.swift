@@ -25,9 +25,9 @@ struct AccountLoginView: View {
                         HStack {
                             Text("双重认证").font(.headline)
                             Spacer()
-                            Button("取消") { model.cancelLogin() }.buttonStyle(.borderless)
+                            Button("返回修改账号或密码") { model.cancelLogin() }.buttonStyle(.borderless)
                         }
-                        TextField("输入 Apple 发送的验证码", text: $model.loginTwoFactorCode)
+                        TextField("输入六位验证码", text: $model.loginTwoFactorCode)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { model.submitTwoFactorCode() }
                         Text("验证码只在本次登录流程中使用。")
@@ -41,7 +41,7 @@ struct AccountLoginView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.loginTwoFactorCode.isEmpty)
-                } else if model.isLoggingIn {
+                } else if model.isLoggingIn && model.loginPrompt != .confirmCodeReceipt {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
@@ -56,15 +56,31 @@ struct AccountLoginView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
+                    if model.loginPrompt == .confirmCodeReceipt {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("收到 Apple 验证码了吗？").font(.headline)
+                            Text("账号或密码有误时也可能出现此提示。若未收到验证码，请核对账号并重新输入密码。")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Button("已收到，输入验证码") { model.confirmCodeReceived() }
+                                    .buttonStyle(.borderedProminent)
+                                Button("取消本次登录") { model.cancelLogin() }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                        Divider()
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("请登录与此 Mac 上 App Store 相同的 Apple Account。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        TextField("Apple Account 邮箱或手机号", text: $email)
+                        TextField("Apple Account 邮箱或手机号", text: credentialBinding($email))
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()
-                        SecureField("密码", text: $password)
+                        SecureField("密码", text: credentialBinding($password))
                             .textFieldStyle(.roundedBorder)
                             .onSubmit(signIn)
                     }
@@ -77,6 +93,7 @@ struct AccountLoginView: View {
                         Button { model.checkLoginNetwork() } label: {
                             Label("检查环境与网络", systemImage: "network")
                         }
+                        .disabled(model.isLoggingIn)
                         Spacer()
                         if model.loginDiagnostics != nil {
                             Button { model.copyLoginDiagnostics() } label: {
@@ -126,6 +143,15 @@ struct AccountLoginView: View {
         case .readingSession: "如系统提示，请允许 ipatool 访问钥匙串。"
         default: "首次登录可能需要几分钟，请保持此窗口打开。"
         }
+    }
+
+    // 仅在用户编辑时结束旧会话，提交后主动清空密码不触发取消。
+    private func credentialBinding(_ field: Binding<String>) -> Binding<String> {
+        Binding(get: { field.wrappedValue }, set: { value in
+            guard value != field.wrappedValue else { return }
+            model.cancelPendingCodeRequest()
+            field.wrappedValue = value
+        })
     }
 
     private func signIn() {

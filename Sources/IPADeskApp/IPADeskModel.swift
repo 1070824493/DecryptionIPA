@@ -15,6 +15,7 @@ enum LoginPrompt: Equatable {
     case checkingCompatibility
     case checkingNetwork(StoreLoginNetwork.Step)
     case waitingForPassword
+    case confirmCodeReceipt
     case twoFactor
     case authenticating
     case verifyingCode
@@ -179,6 +180,7 @@ final class IPADeskModel: ObservableObject {
             loginError = "请输入 Apple Account 和密码。"
             return
         }
+        cancelPendingCodeRequest()
         checkLoginNetwork { [self] in
             loginPrompt = .waitingForPassword
             let session = try ipatool.beginLogin(email: email.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -211,7 +213,7 @@ final class IPADeskModel: ObservableObject {
                 if let startLogin {
                     try startLogin()
                 } else {
-                    networkCheckResult = "ipatool \(local.version) · 本机检查完成\n" + result
+                    networkCheckResult = "ipatool \(local.version) · 本机检查完成\n\(local.dependencies)\n\(result)"
                     loginError = local.warning
                     loginPrompt = .credentials
                     recordLoginDiagnostics()
@@ -266,6 +268,17 @@ final class IPADeskModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         didCopyLoginDiagnostics = pasteboard.setString(loginDiagnostics, forType: .string)
+    }
+
+    // ipatool 也可能在密码错误时请求验证码。只有用户确认收到后才进入输入页。
+    func confirmCodeReceived() {
+        guard loginPrompt == .confirmCodeReceipt, loginSession != nil else { return }
+        loginPrompt = .twoFactor
+    }
+
+    func cancelPendingCodeRequest() {
+        guard loginPrompt == .confirmCodeReceipt else { return }
+        cancelLogin()
     }
 
     func submitTwoFactorCode() {
@@ -386,6 +399,9 @@ final class IPADeskModel: ObservableObject {
         guard let request = LoginInputRequest.detect(in: loginOutputBuffer) else { return }
         loginOutputBuffer = ""
         switch request {
+        case .credentialsRejected:
+            loginError = LoginInputRequest.credentialsMessage
+            resetLogin()
         case .unlockStorage:
             // 文件存储的解锁口令与 Apple 密码不同，绝不把 Apple 密码发给该提示。
             loginError = LoginInputRequest.unlockMessage
@@ -407,8 +423,12 @@ final class IPADeskModel: ObservableObject {
             }
         case .verificationCode, .retryCode:
             loginTwoFactorCode = ""
-            loginError = request == .retryCode ? "验证码未通过，请输入最新的六位验证码。" : nil
-            loginPrompt = .twoFactor
+            if loginPrompt == .verifyingCode {
+                loginError = "验证未通过。请检查验证码，或返回核对账号和密码。"
+                loginPrompt = .twoFactor
+            } else if loginPrompt == .authenticating {
+                loginPrompt = .confirmCodeReceipt
+            }
         }
     }
 

@@ -3,6 +3,88 @@ import Testing
 @testable import IPADeskCore
 
 struct StoreLoginTests {
+    @Test func explicitPasswordErrorsTakePrecedenceOverAmbiguousCodePrompts() {
+        #expect(LoginInputRequest.detect(in: "invalid credentials\nenter 2FA code: ") == .credentialsRejected)
+        #expect(LoginInputRequest.detect(in: "账号或密码不正确\nenter auth code: ") == .credentialsRejected)
+        #expect(LoginInputRequest.detect(in: "enter 2FA co") == nil)
+        #expect(LoginInputRequest.detect(in: "enter 2FA code: ") == .verificationCode)
+        let error = IPAToolService.loginFailure(output: "Your Apple Account or password is incorrect.",
+                                               status: 1, verifyingCode: true, waitingForPassword: false)
+        #expect(error.contains("账号或密码"))
+        #expect(!error.contains("验证码"))
+    }
+
+    @Test func internalPackageRejectsMissingOrUnrelatedFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tools = root.appendingPathComponent("Tools")
+        let source = tools.appendingPathComponent(LoginAsset.bundleDirectory)
+        let cache = root.appendingPathComponent("Cache")
+        let originalTools = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tools/bin")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent("Unicorn"),
+                                                  withDestinationURL: originalTools.appendingPathComponent("Unicorn"))
+        try Data("unrelated".utf8).write(to: source.appendingPathComponent("cookies"))
+        #expect(LoginAsset.apple.count == 7)
+        #expect(throws: StoreLoginError.assetIntegrity("AppleMediaServices")) {
+            try LoginDependencies.prepare(version: "2.8.3", tools: tools, cache: cache)
+        }
+        #expect(!FileManager.default.fileExists(atPath: cache.appendingPathComponent(LoginAsset.cacheDirectory).path))
+    }
+
+    @Test func staticAssetIgnoresExtraFilesAndRejectsSymbolicLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let asset = LoginAsset(name: "example", size: 3, digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let extra = root.appendingPathComponent("other")
+        let file = root.appendingPathComponent(asset.name)
+        try Data("abc".utf8).write(to: extra)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: extra)
+        #expect(throws: LoginAsset.InstallError.invalidSource) { try asset.install(from: root, into: cache) }
+        try FileManager.default.removeItem(at: file)
+        try Data("abc".utf8).write(to: file)
+        #expect(try asset.install(from: root, into: cache))
+        #expect(try !asset.install(from: root, into: cache))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path) == ["example"])
+    }
+
+    @Test func offlineRuntimeInstallsOnceAndRepairsCorruptCache() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tools = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tools/bin")
+        let missing = root.appendingPathComponent("no-bundle")
+        let destination = root.appendingPathComponent(LoginDependencies.relativePath)
+        let first = try LoginDependencies.prepare(version: "2.8.3", tools: tools, cache: root)
+        #expect(first.contains("从 App 安装"))
+        #expect(first.contains("仍需下载"))
+        let original = try Data(contentsOf: destination)
+        let cached = try LoginDependencies.prepare(version: "2.8.3", tools: missing, cache: root)
+        #expect(cached.contains("本地缓存已校验"))
+
+        var damaged = original
+        damaged[0] ^= 1
+        try damaged.write(to: destination)
+        _ = try LoginDependencies.prepare(version: "2.8.3", tools: tools, cache: root)
+        #expect(try Data(contentsOf: destination) == original)
+    }
+
+    @Test func invalidBundledRuntimeIsNeverInstalled() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Unicorn")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("invalid".utf8).write(to: folder.appendingPathComponent("libunicorn.2.dylib"))
+        #expect(throws: StoreLoginError.runtimeIntegrity) {
+            try LoginDependencies.prepare(version: "2.8.3", tools: root, cache: root)
+        }
+        _ = try LoginDependencies.prepare(version: "different", tools: root, cache: root)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(LoginDependencies.relativePath).path))
+    }
+
     @Test func loginPromptsDistinguishStorageFromApplePasswordAndSupportRetries() {
         #expect(LoginInputRequest.detect(in: "enter pass") == nil)
         #expect(LoginInputRequest.detect(in: "enter password: ") == .password)
@@ -93,6 +175,9 @@ struct StoreLoginTests {
         let examples = [
             ("get Store authentication bag: dial tcp: lookup init.itunes.apple.com: no such host", "获取登录配置", "DNS"),
             ("prepare Apple authentication: x509: unknown authority", "准备设备认证", "安全连接"),
+            ("prepare Apple authentication: load anisette assets: open remote image: timeout", "分段读取 Apple 固件", "超时"),
+            ("prepare Apple authentication: download Unicorn 2.1.4: timeout", "准备 Unicorn 运行库", "超时"),
+            ("prepare Apple authentication: send anisette provisioning request: timeout", "连接 Apple 设备认证服务", "超时"),
             ("sign-in request failed: client.timeout exceeded", "Apple 账号认证", "超时"),
             ("sign-in request failed: HTTP 429", "Apple 账号认证", "HTTP 429"),
             ("2FA verification request failed: proxyconnect tcp", "双重认证", "代理"),

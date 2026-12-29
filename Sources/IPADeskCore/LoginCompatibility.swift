@@ -6,6 +6,7 @@ import Security
 /// 只报告兼容性结果。不要在这里保存接口地址、钥匙串内容、文件路径或命令原文。
 public struct LoginCompatibility: Sendable {
     public let version: String
+    public let dependencies: String
     let directoryWritable: Bool
     let interfaceAvailable: Bool
     let keychainStatus: OSStatus
@@ -28,6 +29,7 @@ public struct LoginCompatibility: Sendable {
         }
         return """
         ipatool \(version)
+        \(dependencies)
         状态目录\(directoryWritable ? "可读写" : "权限异常") · 硬件网络接口\(interfaceAvailable ? "可用" : "未检测到")
         钥匙串（只读检查）\(keychain)
         """
@@ -54,7 +56,7 @@ public struct LoginCompatibility: Sendable {
         return String(match.1)
     }
 
-    static func inspect(version: String) -> Self {
+    static func inspect(version: String, dependencies: String) -> Self {
         // 仅查条目是否存在，不获取密码，不触发交互，也不创建测试条目。
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -62,7 +64,8 @@ public struct LoginCompatibility: Sendable {
             kSecClass: kSecClassGenericPassword, kSecAttrService: IPAToolService.keychainService,
             kSecAttrAccount: "account", kSecUseAuthenticationContext: context
         ]
-        return Self(version: version, directoryWritable: canUseStateDirectory(ProcessInfo.processInfo.environment),
+        return Self(version: version, dependencies: dependencies,
+                    directoryWritable: canUseStateDirectory(ProcessInfo.processInfo.environment),
                     interfaceAvailable: hasHardwareInterface(), keychainStatus: SecItemCopyMatching(query as CFDictionary, nil))
     }
 

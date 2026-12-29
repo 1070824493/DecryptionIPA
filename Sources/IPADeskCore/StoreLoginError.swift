@@ -4,10 +4,16 @@ enum StoreLoginError: LocalizedError, Equatable {
     case timeout, dns, proxy, proxyAuth, tls, connection, invalidConfiguration
     case http(Int), probe(Int32), probeUnavailable
     case tool, localTimeout(Int), storage, passphrase, invalidSession
+    case runtimeIntegrity, runtimeCache
+    case assetIntegrity(String), assetCache(String)
     case credentials, disabled, verification, keychain, device, invalidResponse, redirect, unknown
 
     var errorDescription: String? {
         switch self {
+        case .assetIntegrity(let name): "内置认证资源 \(name) 缺失或校验失败，请重新安装完整的内部版。"
+        case .assetCache(let name): "无法写入或校验认证资源 \(name)，请检查缓存目录权限和磁盘空间。"
+        case .runtimeIntegrity: "内置 Unicorn 运行库缺失或校验失败，请重新安装完整的应用。"
+        case .runtimeCache: "无法写入或校验 ipatool 运行库缓存，请检查缓存目录权限和磁盘空间。"
         case .invalidSession: "ipatool 返回的账号信息格式无效，请重新登录。"
         case .tool: "无法确认 ipatool 版本。请检查应用是否完整，或重新安装。"
         case .localTimeout(let seconds): "本机命令等待超过 \(seconds) 秒，请检查钥匙串授权和系统安全提示。"
@@ -49,8 +55,10 @@ enum StoreLoginError: LocalizedError, Equatable {
         if contains("keychain", "keyring", "failed to get account", "save apple authentication state", "save store amd state") { return .keychain }
         if contains("machine identity", "mac address", "network interfaces") { return .device }
         if contains("account is disabled", "account has been disabled", "account has been locked", "账号已被锁定", "帐户已被停用") { return .disabled }
+        if contains("invalid credentials", "incorrect password", "password is incorrect", "password is invalid",
+                    "密码不正确", "密码错误", "密码有误") { return .credentials }
         if contains("2fa code", "auth code is required", "verification code", "验证码无效") { return .verification }
-        if contains("incorrect", "invalid credentials", "badlogin", "password is invalid", "密码不正确", "密码错误") {
+        if contains("incorrect", "badlogin") {
             return verifyingCode ? .verification : .credentials
         }
         if contains("rate limited", "http 429") { return .http(429) }
@@ -82,11 +90,21 @@ extension IPAToolService {
             step = "ipatool 获取登录配置"
         } else if text.contains("discover storefronts") || text.contains("storefront header") {
             step = "获取商店地区"
+        } else if text.contains("unicorn") || text.contains("files.pythonhosted.org") {
+            step = "准备 Unicorn 运行库"
+        } else if text.contains("updates.cdn-apple.com") || text.contains("remote image") {
+            step = "分段读取 Apple 固件"
+        } else if text.contains("wkms-public.apple.com") || text.contains("load anisette assets") {
+            step = "获取 Apple 设备认证资源"
+        } else if text.contains("gsa.apple.com") || text.contains("send anisette provisioning request") {
+            step = "连接 Apple 设备认证服务"
         } else if text.contains("prepare apple authentication") || text.contains("provisioning") ||
                     text.contains("sap action signer") || text.contains("amd proof") {
             step = "准备设备认证"
         } else if text.contains("at store pod") || cause == .redirect {
             step = "跳转至账号所在商店"
+        } else if cause == .credentials {
+            step = "Apple 账号认证"
         } else if verifyingCode || cause == .verification || text.contains("2fa verification") {
             step = "双重认证"
         } else if waitingForPassword {
@@ -108,16 +126,20 @@ extension IPAToolService {
 
 /// 解析累积的 PTY 输出，兼容一个提示分多次到达的情况。
 public enum LoginInputRequest: Equatable {
-    case password, verificationCode, retryCode, unlockStorage
+    case password, verificationCode, retryCode, unlockStorage, credentialsRejected
 
     public static func detect(in buffer: String) -> Self? {
         let text = buffer.lowercased()
         if text.contains("enter passphrase to unlock") { return .unlockStorage }
-        if text.contains("invalid 2fa code, please try again:") { return .retryCode }
-        if text.contains("enter 2fa code:") || text.contains("enter auth code:") { return .verificationCode }
+        let retry = text.contains("invalid 2fa code, please try again:")
+        if retry || text.contains("enter 2fa code:") || text.contains("enter auth code:") {
+            if StoreLoginError.classify(text, verifyingCode: retry) == .credentials { return .credentialsRejected }
+            return retry ? .retryCode : .verificationCode
+        }
         if text.contains("enter password:") { return .password }
         return nil
     }
 
     public static var unlockMessage: String { StoreLoginError.passphrase.localizedDescription }
+    public static var credentialsMessage: String { StoreLoginError.credentials.localizedDescription }
 }
