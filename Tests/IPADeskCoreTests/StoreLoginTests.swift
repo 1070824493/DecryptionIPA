@@ -3,6 +3,28 @@ import Testing
 @testable import IPADeskCore
 
 struct StoreLoginTests {
+    private var repositoryTools: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tools/bin")
+    }
+
+    @Test func repositoryAssetsPopulateAnEmptyCacheAndRepairOneFile() throws {
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        func prepare() throws -> String {
+            try LoginDependencies.prepare(version: LoginAsset.toolVersion, tools: repositoryTools, cache: cache)
+        }
+        let count = LoginAsset.apple.count
+        #expect(try prepare().contains("本次安装 \(count) 项"))
+        #expect(try prepare().contains("本次安装 0 项"))
+        let directory = cache.appendingPathComponent(LoginAsset.cacheDirectory)
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(Set(files) == Set(LoginAsset.apple.map(\.name)))
+        let damaged = directory.appendingPathComponent(try #require(files.first))
+        try Data("damaged".utf8).write(to: damaged)
+        #expect(try prepare().contains("本次安装 1 项"))
+    }
+
     @Test func explicitPasswordErrorsTakePrecedenceOverAmbiguousCodePrompts() {
         #expect(LoginInputRequest.detect(in: "invalid credentials\nenter 2FA code: ") == .credentialsRejected)
         #expect(LoginInputRequest.detect(in: "账号或密码不正确\nenter auth code: ") == .credentialsRejected)
@@ -20,11 +42,9 @@ struct StoreLoginTests {
         let tools = root.appendingPathComponent("Tools")
         let source = tools.appendingPathComponent(LoginAsset.bundleDirectory)
         let cache = root.appendingPathComponent("Cache")
-        let originalTools = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tools/bin")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent("Unicorn"),
-                                                  withDestinationURL: originalTools.appendingPathComponent("Unicorn"))
+                                                  withDestinationURL: repositoryTools.appendingPathComponent("Unicorn"))
         try Data("unrelated".utf8).write(to: source.appendingPathComponent("cookies"))
         #expect(LoginAsset.apple.count == 7)
         #expect(throws: StoreLoginError.assetIntegrity("AppleMediaServices")) {
@@ -54,8 +74,10 @@ struct StoreLoginTests {
     @Test func offlineRuntimeInstallsOnceAndRepairsCorruptCache() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let tools = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tools/bin")
+        let tools = root.appendingPathComponent("Tools")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent("Unicorn"),
+                                                  withDestinationURL: repositoryTools.appendingPathComponent("Unicorn"))
         let missing = root.appendingPathComponent("no-bundle")
         let destination = root.appendingPathComponent(LoginDependencies.relativePath)
         let first = try LoginDependencies.prepare(version: "2.8.3", tools: tools, cache: root)

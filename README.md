@@ -68,9 +68,9 @@ swift test
 Scripts/build-full-dmg.sh
 ```
 
-输出为 `dist/IPA-Decryption-arm64.dmg`。构建脚本从 [固定版本的完整版镜像](https://github.com/1070824493/DecryptionIPA/releases/download/build-17787e097d1a/IPA-Decryption-full-arm64.dmg) 获取静态文件，先验证镜像的 SHA-256，再逐项校验并打包。请保留该 Release 附件。更新资源时需同步更新构建脚本中的地址、摘要和对应的 ipatool 文件清单。若资源缺失或成品校验失败，自动发布会停止。
+输出为 `dist/IPA-Decryption-arm64.dmg`。本地和 GitHub Actions 都直接读取当前提交的 `.tools/bin/LoginAssets/`，无需下载历史 Release 或读取构建机的 ipatool 缓存。构建时会按 `Sources/IPADeskCore/LoginAsset.swift` 中的清单验证文件大小和 SHA-256，再挂载 DMG 对比成品。文件缺失或校验失败会阻止发布。升级 ipatool 时请核对并同步更新资源与清单。
 
-本地已有 7 个完整缓存文件时，仍可用 `IPADESK_INTERNAL=1 Scripts/build-dmg.sh` 离线打包为 `dist/IPA-Decryption-internal-arm64.dmg`。仅运行 `Scripts/build-dmg.sh` 可生成不含这组文件的精简版，首次登录可能需要下载。打包不会收集账号、Cookie、钥匙串、设备身份或 enrollment。
+仅运行 `Scripts/build-dmg.sh` 可生成不含这组文件的精简版，首次登录可能需要下载。打包不会收集账号、Cookie、钥匙串、设备身份或 enrollment。
 
 ## 隐私
 

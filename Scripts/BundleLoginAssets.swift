@@ -9,12 +9,7 @@ struct BundleLoginAssets {
             print("Full builds require ipatool \(LoginAsset.toolVersion).")
             exit(1)
         }
-        let source: URL
-        if let assets = ProcessInfo.processInfo.environment["IPADESK_LOGIN_ASSETS"], !assets.isEmpty {
-            source = URL(fileURLWithPath: assets)
-        } else {
-            source = URL(fileURLWithPath: arguments[2]).appendingPathComponent(LoginAsset.cacheDirectory)
-        }
+        let source = URL(fileURLWithPath: arguments[2]).appendingPathComponent(LoginAsset.bundleDirectory)
         let destination = URL(fileURLWithPath: arguments[3]).appendingPathComponent(LoginAsset.bundleDirectory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         for asset in LoginAsset.apple {

@@ -34,7 +34,7 @@ if [[ "${IPADESK_INTERNAL:-0}" == "1" ]]; then
     trap 'rm -rf "$helper_dir"' EXIT
     xcrun swiftc Sources/IPADeskCore/LoginAsset.swift Scripts/BundleLoginAssets.swift -o "$helper_dir/bundle-assets"
     "$helper_dir/bundle-assets" "$(.tools/bin/ipatool --version)" \
-        "$HOME/Library/Caches/ipatool" "$app/Contents/Resources/Tools"
+        "$project_root/.tools/bin" "$app/Contents/Resources/Tools"
 fi
 cp Resources/AppInfo.plist "$app/Contents/Info.plist"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
