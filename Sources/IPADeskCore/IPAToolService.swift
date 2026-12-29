@@ -28,6 +28,13 @@ public struct IPAToolService: Sendable {
 
     private static let purchasePageSize = 100
     static let keychainService = "ipatool-auth.service"
+    // 只覆盖 ipatool 和预检子进程的环境，避免继承终端代理，不改动 Mac 的网络设置。
+    static let directEnvironment = [
+        "HTTP_PROXY": "", "http_proxy": "",
+        "HTTPS_PROXY": "", "https_proxy": "",
+        "ALL_PROXY": "", "all_proxy": "",
+        "NO_PROXY": "*", "no_proxy": "*"
+    ]
     private let locator: ToolLocator
 
     public init(locator: ToolLocator = ToolLocator()) {
@@ -40,7 +47,8 @@ public struct IPAToolService: Sendable {
         return try await withThrowingTaskGroup(of: CommandResult.self) { group in
             defer { group.cancelAll() }
             group.addTask {
-                try await CommandRunner().run(executable: executable, arguments: arguments)
+                try await CommandRunner().run(executable: executable, arguments: arguments,
+                                              environment: Self.directEnvironment)
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(seconds))
@@ -118,7 +126,8 @@ public struct IPAToolService: Sendable {
     public func logout() async throws {
         let result = try await CommandRunner().run(
             executable: locator.url(for: .ipatool),
-            arguments: ["auth", "revoke"]
+            arguments: ["auth", "revoke"],
+            environment: Self.directEnvironment
         )
         guard result.succeeded else {
             throw IPAToolError.logoutFailed(result.output)
@@ -129,7 +138,8 @@ public struct IPAToolService: Sendable {
     public func beginLogin(email: String) throws -> InteractiveCommandSession {
         try InteractiveCommandSession(
             executable: locator.url(for: .ipatool),
-            arguments: ["auth", "login", "--email", email]
+            arguments: ["auth", "login", "--email", email],
+            environment: Self.directEnvironment
         )
     }
 
@@ -148,6 +158,7 @@ public struct IPAToolService: Sendable {
                 output: output,
                 acquireLicenseIfNeeded: acquireLicenseIfNeeded
             ),
+            environment: Self.directEnvironment,
             onOutput: onOutput
         )
     }
@@ -158,7 +169,8 @@ public struct IPAToolService: Sendable {
         while true {
             let result = try await runner.run(
                 executable: locator.url(for: .ipatool),
-                arguments: Self.purchaseListArguments(page: pageNumber)
+                arguments: Self.purchaseListArguments(page: pageNumber),
+                environment: Self.directEnvironment
             )
             guard result.succeeded,
                   let data = result.output.data(using: .utf8),

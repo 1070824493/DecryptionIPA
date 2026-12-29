@@ -150,7 +150,7 @@ struct StoreLoginTests {
             let fields = ["authenticateAccount": url]
             let plist: [String: Any] = nested ? ["urlBag": fields] : fields
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            return try StoreLoginNetwork.authenticationHost(in: data)
+            return try #require(StoreLoginEndpoint.configured(in: data, detailed: false).first?.host)
         }
         #expect(try host("https://auth.itunes.apple.com/auth/v1/native/fast") == "auth.itunes.apple.com")
         #expect(try host("https://p12-buy.itunes.apple.com/", nested: true) == "p12-buy.itunes.apple.com")
@@ -159,34 +159,36 @@ struct StoreLoginTests {
             #expect(throws: StoreLoginError.invalidConfiguration) { try host(address) }
         }
         #expect(throws: StoreLoginError.invalidConfiguration) {
-            try StoreLoginNetwork.authenticationHost(in: Data("<html>Sign in to Wi-Fi</html>".utf8))
+            try StoreLoginEndpoint.configured(in: Data("<html>Sign in to Wi-Fi</html>".utf8), detailed: false)
         }
     }
 
-    @Test func proxySelectionIsPerHostAndKeepsAddressesPrivate() {
-        let env = ["HTTPS_PROXY": "socks5://secret@localhost:7890", "https_proxy": "http://localhost:8888",
-                   "NO_PROXY": "*.itunes.apple.com:80, init.itunes.apple.com:443", "ALL_PROXY": "http://localhost:9999"]
-        let config = StoreLoginNetwork.Route(host: "init.itunes.apple.com", environment: env, systemProxy: true)
-        #expect(config.environment["https_proxy"] == "")
-        #expect(config.environment["ALL_PROXY"] == "")
-        let auth = StoreLoginNetwork.Route(host: "auth.itunes.apple.com", environment: env, systemProxy: true)
-        #expect(auth.environment["https_proxy"] == "socks5h://secret@localhost:7890")
-        #expect(!auth.label.contains("secret"))
-        let system = StoreLoginNetwork.Route(host: "auth.itunes.apple.com", environment: [:], systemProxy: true)
-        #expect(system.label.contains("系统代理"))
-        #expect(system.environment["https_proxy"] == "")
+    @Test func ipatoolAndNetworkChecksIgnoreInheritedProxies() {
+        let proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+        var inherited = Dictionary(uniqueKeysWithValues: proxyKeys.map { ($0, "http://secret@localhost:7890") })
+        inherited["NO_PROXY"] = "localhost"
+        inherited["no_proxy"] = "example.org"
+        inherited["HOME"] = "/home/test"
+        let child = inherited.merging(IPAToolService.directEnvironment) { _, override in override }
+        for key in proxyKeys { #expect(child[key] == "") }
+        #expect(child["NO_PROXY"] == "*")
+        #expect(child["no_proxy"] == "*")
+        #expect(child["HOME"] == inherited["HOME"])
+        #expect(!child.values.contains(where: { $0.contains("secret") }))
+        let options = StoreLoginNetwork.probeArguments(.configuration)
+        #expect(Array(options.prefix(5)) == ["-q", "--proxy", "", "--noproxy", "*"])
     }
 
     @Test func probeDistinguishesAnonymousHTTPFromProxyAndTransportFailures() throws {
         func response(_ status: Int32, _ codes: String, step: StoreLoginNetwork.Step = .authentication) throws -> String {
             let result = CommandResult(status: status, output: "body\n" + codes)
-            return try StoreLoginNetwork.response(result, step: step, usingProxy: true)
+            return try StoreLoginNetwork.response(result, head: step == .authentication).body
         }
         #expect(try response(0, "200 000", step: .configuration) == "body")
         #expect(try response(0, "403 200") == "")
         #expect(throws: StoreLoginError.http(403)) { try response(0, "403 200", step: .configuration) }
         #expect(throws: StoreLoginError.proxyAuth) { try response(56, "000 407") }
-        #expect(throws: StoreLoginError.proxy) { try response(7, "000 000") }
+        #expect(throws: StoreLoginError.connection) { try response(7, "000 000") }
         #expect(throws: StoreLoginError.timeout) { try response(28, "000 200") }
         #expect(throws: StoreLoginError.tls) { try response(60, "000 200") }
         #expect(throws: StoreLoginError.dns) { try response(6, "000 000") }

@@ -1,7 +1,7 @@
 import Foundation
 
 enum StoreLoginError: LocalizedError, Equatable {
-    case timeout, dns, proxy, proxyAuth, tls, connection, invalidConfiguration
+    case timeout, dns, proxy, proxyAuth, tls, connection, invalidConfiguration, invalidCertificate
     case http(Int), probe(Int32), probeUnavailable
     case tool, localTimeout(Int), storage, passphrase, invalidSession
     case runtimeIntegrity, runtimeCache
@@ -28,6 +28,8 @@ enum StoreLoginError: LocalizedError, Equatable {
         case .tls: "无法建立安全连接。请检查系统时间和代理的 HTTPS 检查设置。"
         case .connection: "网络连接失败或中断。请检查网络、VPN 或代理后重试。"
         case .invalidConfiguration: "未收到有效的登录配置。请确认热点已联网，检查代理或稍后重试。"
+        case .invalidCertificate: "未收到有效的设备认证证书文件，请检查代理或切换网络。"
+        case .http(let status) where status == 408 || status == 504: "服务请求超时（HTTP \(status)）。请稍后重试或切换网络。"
         case .http(429): "请求过于频繁（HTTP 429），请稍后重试。"
         case .http(let status) where status >= 500: "服务暂时不可用（HTTP \(status)），请稍后重试。"
         case .http(let status): "服务返回 HTTP \(status)。请检查网络或代理，稍后重试。"
@@ -112,7 +114,15 @@ extension IPAToolService {
         } else {
             step = "Apple 账号认证"
         }
-        return "\(step)失败（ipatool 退出码 \(status)）\n\(cause.localizedDescription)"
+        let location: String
+        if let endpoint = StoreLoginEndpoint.reported(in: text) {
+            location = "\n\(endpoint.title) · \(endpoint.address)"
+        } else if cause == .timeout {
+            location = "\nipatool 未返回具体接口，可点「检查环境与网络」逐项排查。"
+        } else {
+            location = ""
+        }
+        return "\(step)失败（ipatool 退出码 \(status)）\n\(cause.localizedDescription)\(location)"
     }
 
     /// 诊断文本只允许固定文案和数值，系统错误有时含用户名及可执行文件路径。

@@ -51,7 +51,11 @@ final class IPADeskModel: ObservableObject {
     @Published private(set) var isLoadingDetails = false
     @Published private(set) var searchError: String?
     @Published private(set) var loginError: String?
-    @Published private(set) var networkCheckResult: String?
+    @Published private(set) var networkReport: StoreLoginNetwork.Report?
+    var localCheckSummary: String {
+        guard let compatibility else { return "" }
+        return "ipatool \(compatibility.version) · 本机检查完成\n\(compatibility.dependencies)"
+    }
     @Published private(set) var loginDiagnostics: String?
     @Published private(set) var didCopyLoginDiagnostics = false
     @Published private(set) var accountActionError: String?
@@ -192,7 +196,7 @@ final class IPADeskModel: ObservableObject {
         }
     }
 
-    // 手动检查和登录使用同一流程。每次登录都重新检查，以适应热点或代理切换。
+    // 手动检查额外探测设备认证接口，登录时只检查必需的基础连接。
     func checkLoginNetwork(then startLogin: (() throws -> Void)? = nil) {
         guard !isLoggingIn else { return }
         loginError = nil
@@ -200,20 +204,22 @@ final class IPADeskModel: ObservableObject {
         didCopyLoginDiagnostics = false
         compatibility = nil
         networkStatus = nil
-        networkCheckResult = nil
+        networkReport = nil
         loginPrompt = .checkingCompatibility
         loginTask = Task {
             do {
                 let local = try await ipatool.checkCompatibility()
                 try Task.checkCancellation()
                 compatibility = local
-                let result = try await StoreLoginNetwork.check { loginPrompt = .checkingNetwork($0) }
+                let result = try await StoreLoginNetwork.check(detailed: startLogin == nil) {
+                    loginPrompt = .checkingNetwork($0)
+                }
                 try Task.checkCancellation()
-                networkStatus = result
+                networkStatus = result.diagnostic
                 if let startLogin {
                     try startLogin()
                 } else {
-                    networkCheckResult = "ipatool \(local.version) · 本机检查完成\n\(local.dependencies)\n\(result)"
+                    networkReport = result
                     loginError = local.warning
                     loginPrompt = .credentials
                     recordLoginDiagnostics()
@@ -248,7 +254,10 @@ final class IPADeskModel: ObservableObject {
         loginTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard !Task.isCancelled, let self else { return }
-            loginError = "\(step)超时（\(seconds) 秒），已停止本次登录。请检查系统授权提示和网络后重试。"
+            let hint = loginPrompt == .authenticating || loginPrompt == .verifyingCode
+                ? "无法确定具体接口，可点「检查环境与网络」逐项排查。"
+                : "请检查钥匙串及系统授权提示。"
+            loginError = "\(step)超时（\(seconds) 秒），已停止本次登录。\(hint)"
             resetLogin()
         }
     }
@@ -268,6 +277,11 @@ final class IPADeskModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         didCopyLoginDiagnostics = pasteboard.setString(loginDiagnostics, forType: .string)
+    }
+
+    func closeNetworkReport() {
+        networkReport = nil
+        loginError = nil
     }
 
     // ipatool 也可能在密码错误时请求验证码。只有用户确认收到后才进入输入页。

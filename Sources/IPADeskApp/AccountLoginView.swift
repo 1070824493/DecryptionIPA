@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import IPADeskCore
 
 struct AccountLoginView: View {
     @EnvironmentObject private var model: IPADeskModel
@@ -20,7 +21,9 @@ struct AccountLoginView: View {
                     }
                 }
 
-                if model.loginPrompt == .twoFactor {
+                if let report = model.networkReport {
+                    networkResults(report)
+                } else if model.loginPrompt == .twoFactor {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("双重认证").font(.headline)
@@ -95,35 +98,75 @@ struct AccountLoginView: View {
                         }
                         .disabled(model.isLoggingIn)
                         Spacer()
-                        if model.loginDiagnostics != nil {
-                            Button { model.copyLoginDiagnostics() } label: {
-                                Label(model.didCopyLoginDiagnostics ? "已复制" : "复制脱敏诊断",
-                                      systemImage: model.didCopyLoginDiagnostics ? "checkmark" : "doc.on.doc")
-                            }
-                            .help("包含系统、芯片、工具版本、代理类型和检查结果，不含账号或凭据。")
-                        }
+                        if model.loginDiagnostics != nil { copyButton }
                     }
                     .buttonStyle(.link)
-                    Text("密码通过交互式 PTY 交给 ipatool，不会放进进程参数或日志；登录会话保存在本机 Keychain。")
+                    Text("ipatool 采用直连模式。密码通过交互式 PTY 提交，不写入进程参数或日志。登录会话保存在本机钥匙串。")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let error = model.loginError {
+                if let error = model.loginError, model.networkReport == nil {
                     InlineNotice(text: error, style: .warning).textSelection(.enabled)
-                }
-                if let result = model.networkCheckResult {
-                    InlineNotice(text: result, style: .success).textSelection(.enabled)
                 }
             }
             .padding(24)
-            .frame(width: 390)
+            .frame(width: model.networkReport == nil ? 390 : 490)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var copyButton: some View {
+        Button { model.copyLoginDiagnostics() } label: {
+            Label(model.didCopyLoginDiagnostics ? "已复制" : "复制脱敏诊断",
+                  systemImage: model.didCopyLoginDiagnostics ? "checkmark" : "doc.on.doc")
+        }
+        .help("包含系统、芯片、工具版本、连接模式和检查结果，不含账号或凭据。")
+    }
+
+    @ViewBuilder
+    private func networkResults(_ report: StoreLoginNetwork.Report) -> some View {
+        let failures = report.failures
+        VStack(alignment: .leading, spacing: 5) {
+            Text(failures.isEmpty ? "\(report.probes.count) 个接口已响应" : "\(failures.count) 个接口检查失败")
+                .font(.headline)
+            Text("直连检查不会提交账号或密码。VPN、TUN 和透明代理仍可能影响连接。匿名 HEAD 请求返回 401、403、404 或 405 也表示服务器已响应。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(failures + report.probes.filter { $0.failure == nil }, id: \.address) { probe in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(probe.title, systemImage: probe.failure == nil ? "checkmark.circle" : "exclamationmark.triangle")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(probe.failure == nil ? Color.primary : Color.orange)
+                        if let failure = probe.failure { Text(failure).foregroundStyle(.orange) }
+                        Text(probe.address).font(.system(.caption, design: .monospaced))
+                        Text(probe.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                }
+                if !report.skipped.isEmpty {
+                    Text("配置地址不可用，未检测\(report.skipped.joined(separator: "、"))。").foregroundStyle(.orange)
+                }
+                Text(model.localCheckSummary).font(.callout)
+                if let warning = model.loginError { InlineNotice(text: warning, style: .warning) }
+            }
+            .padding(.trailing, 10)
+            .textSelection(.enabled)
+        }
+        .frame(height: 330)
+        HStack {
+            copyButton.buttonStyle(.link)
+            Spacer()
+            Button("重新检查") { model.checkLoginNetwork() }
+            Button("返回登录") { model.closeNetworkReport() }.buttonStyle(.borderedProminent)
+        }
     }
 
     private var progressTitle: String {
